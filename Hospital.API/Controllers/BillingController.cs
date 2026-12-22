@@ -51,6 +51,13 @@ namespace Hospital.API.Controllers
         [Authorize(Roles = "Admin,Accountant,Patient")]
         public async Task<IActionResult> GetByPatientId(int patientId)
         {
+            if (!User.IsInRole("Admin") && !User.IsInRole("Accountant"))
+            {
+                if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
+                    return Unauthorized();
+                if (await GensPatient.GetById(p => p.PatientId == patientId && p.UserId == userId) == null)
+                    return Forbid();
+            }
             var res = await GensBilling.FindAll(b => b.PatientId == patientId);
             if (res.Count == 0) return NotFound("No Billing found for this patient");
             var data = mapper.Map<List<AllBillingDTO>>(res);
@@ -91,10 +98,11 @@ namespace Hospital.API.Controllers
             var accountant = await GensAccountant.GetById(a => a.UserId == userId);
             if (accountant == null) return NotFound("Accountant not found");
 
-            var billing = await GensBilling.GetById(b => b.BillingId == id);
+            var billing = await GensBilling.GetById(b => b.BillingId == id && b.AccountantId == accountant.AccountantId);
             if (billing == null) return NotFound("Billing not found");
 
-            accountant.AccountantId = billing.AccountantId;
+            if (await GensPatient.GetById(p => p.PatientId == updateBilling.PatientId) == null)
+                return NotFound("Patient not found");
             mapper.Map(updateBilling, billing);
 
             GensBilling.update(billing);
@@ -113,7 +121,7 @@ namespace Hospital.API.Controllers
             var accountant = await GensAccountant.GetById(a => a.UserId == userId);
             if (accountant == null) return NotFound("Accountant not found");
 
-            var billing = await GensBilling.GetById(b => b.BillingId == id);
+            var billing = await GensBilling.GetById(b => b.BillingId == id && b.AccountantId == accountant.AccountantId);
             if (billing == null) return NotFound("Billing not found");
 
             GensBilling.delete(billing);

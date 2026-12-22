@@ -26,17 +26,21 @@ namespace Hospital.EF.Seeds
             {
                 await userManager.CreateAsync(user, "Admin@123");
             }
-            //  Give the admin ALL roles(always)
-            var allRoles = (await roleManager.Roles
-           .Select(r => r.Name)
-           .ToListAsync());
-            admin = await userManager.FindByNameAsync(user.UserName); 
+            else return;
+
+            // Initialize only the new administrator. Preserve subsequent role changes.
+            var allRoles = await roleManager.Roles
+                .Where(r => r.Name != null).Select(r => r.Name!)
+                .ToListAsync();
+            admin = await userManager.FindByNameAsync(user.UserName);
+            if (admin == null) throw new InvalidOperationException("Unable to initialize the administrator.");
 
             foreach (var role in allRoles)
             {
                 if (!(await userManager.IsInRoleAsync(admin, role)))
                 {
-                    await userManager.AddToRoleAsync(admin, role);
+                    if (!(await userManager.AddToRoleAsync(admin, role)).Succeeded)
+                        throw new InvalidOperationException("Unable to initialize administrator roles.");
                 }
             }
         }

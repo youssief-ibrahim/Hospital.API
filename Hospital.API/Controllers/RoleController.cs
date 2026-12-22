@@ -1,5 +1,7 @@
 ﻿using System.Security.Claims;
 using Hospital.Core.Basic;
+using Hospital.EF.Data;
+using Microsoft.EntityFrameworkCore;
 using Hospital.Core.DTO.Authorize;
 using Hospital.Core.Models;
 using Microsoft.AspNetCore.Authorization;
@@ -14,29 +16,32 @@ namespace Hospital.API.Controllers
     [ApiController]
     public class RoleController : ControllerBase
     {
+        private readonly ApplicationDbContext context;
+        private static readonly string[] ReservedRoles = { "Admin", "Doctor", "Patient", "Accountant", "Staff" };
         private readonly RoleManager<ApplicationRole> roleManager;
         private readonly UserManager<ApplicationUser> userManager;
         private readonly IStringLocalizer<RoleController> localizer;
-        public RoleController(RoleManager<ApplicationRole> roleManager, UserManager<ApplicationUser> userManager, IStringLocalizer<RoleController> localizer)
+        public RoleController(RoleManager<ApplicationRole> roleManager, UserManager<ApplicationUser> userManager, IStringLocalizer<RoleController> localizer, ApplicationDbContext context)
         {
             this.roleManager = roleManager;
             this.userManager = userManager;
             this.localizer = localizer;
+            this.context = context;
         }
         [HttpGet]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Roles.View")]
         public IActionResult getall()
         {
             var roles = roleManager.Roles.ToList();
             List<RoleDTO> roleDTOs = new List<RoleDTO>();
             foreach (var role in roles)
             {
-                roleDTOs.Add(new RoleDTO { Id = role.Id, Name = role.Name });
+                roleDTOs.Add(new RoleDTO { Id = role.Id, Name = role.Name! });
             }
             return Ok(roleDTOs);
         }
         [HttpPost]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Roles.Create")]
         public async Task<IActionResult> CreateRole([FromBody] CreateRoleDTO roleDTO)
         {
             if (ModelState.IsValid)
@@ -51,11 +56,6 @@ namespace Hospital.API.Controllers
                 var result = await roleManager.CreateAsync(role);
                 if (result.Succeeded)
                 {
-                    var admin = await userManager.FindByNameAsync("Admin");
-                    if (admin != null)
-                    {
-                        await userManager.AddToRoleAsync(admin, role.Name);
-                    }
                     return Ok(localizer["rolecreated"].Value);
                 }
                 foreach (var error in result.Errors)
@@ -68,7 +68,7 @@ namespace Hospital.API.Controllers
         }
 
         [HttpPut("{id}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Roles.Edit")]
         public async Task<IActionResult> UpdateRole(int id, [FromBody] RoleDTO roleDTO)
         {
             if (ModelState.IsValid)
@@ -80,7 +80,9 @@ namespace Hospital.API.Controllers
                     return NotFound(localizer["rolenotfound"].Value);
                 }
                 if (roleDTO.Id != id) return BadRequest("Shoud match id with the curent filed");
-                existingRole.Name = roleDTO.Name;
+                if (ReservedRoles.Contains(existingRole.Name, StringComparer.OrdinalIgnoreCase))
+                return Conflict(localizer["roleinuse"].Value);
+            existingRole.Name = roleDTO.Name;
                 var result = await roleManager.UpdateAsync(existingRole);
                 if (result.Succeeded)
                 {
@@ -96,7 +98,7 @@ namespace Hospital.API.Controllers
         }
 
         [HttpDelete("{id}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Roles.Delete")]
         public async Task<IActionResult> DeleteRole(string id)
         {
             var existingRole = await roleManager.FindByIdAsync(id); // get role
@@ -105,9 +107,8 @@ namespace Hospital.API.Controllers
                 return NotFound(localizer["rolenotfound"].Value);
             }
             // Check if any user uses this role
-            var usersInRole = await userManager.GetUsersInRoleAsync(existingRole.Name!);
-            var usersExceptAdmin = usersInRole.Where(u => u.UserName != "Admin"); // case admin get all roles
-            if (usersExceptAdmin.Any())
+            if (ReservedRoles.Contains(existingRole.Name, StringComparer.OrdinalIgnoreCase) ||
+                (await userManager.GetUsersInRoleAsync(existingRole.Name!)).Any())
             {
                 return BadRequest(localizer["roleinuse"].Value);
             }
@@ -126,7 +127,7 @@ namespace Hospital.API.Controllers
 
 
         [HttpGet("ManageRoles/{userId}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Users.View")]
         public async Task<IActionResult> ManageUserRoles(string userId)
         {
             var user = await userManager.FindByIdAsync(userId);
@@ -140,8 +141,8 @@ namespace Hospital.API.Controllers
             var roleProps = allRoles.Select(r => new Rolepropertie
             {
                 Id = r.Id,
-                RoleName = r.Name,
-                isselected = userRoles.Contains(r.Name)
+                RoleName = r.Name!,
+                isselected = userRoles.Contains(r.Name!)
             }).ToList();
 
             var response = new UserRoleClams
@@ -155,30 +156,43 @@ namespace Hospital.API.Controllers
         }
 
         [HttpPost("ManageRoles/{userId}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Users.Edit")]
         public async Task<IActionResult> ManageUserRoles(string userId, [FromBody] UserRoleClamsUpdate dto)
         {
             var user = await userManager.FindByIdAsync(userId);
             if (user == null)
                 return NotFound(localizer["usernotfound"].Value);
-            var userRoles = await userManager.GetRolesAsync(user);
-            var result = await userManager.RemoveFromRolesAsync(user, userRoles);
-            if (!result.Succeeded)
+            if (dto.Roleproperties == null || dto.Roleproperties.Any(r => r == null))
+                return BadRequest(localizer["badRequest"].Value);
+            var selected = dto.Roleproperties.Where(r => r.isselected).Select(r => r.RoleName).Distinct().ToArray();
+            await using var transaction = await context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+            var known = await roleManager.Roles.Select(r => r.Name).ToListAsync();
+            if (selected.Any(name => string.IsNullOrWhiteSpace(name) || !known.Contains(name)))
+                return BadRequest(localizer["rolenotfound"].Value);
+
+            var current = await userManager.GetRolesAsync(user);
+            var remove = current.Except(selected).ToArray();
+            var add = selected.Except(current).ToArray();
+            if (remove.Contains("Admin"))
             {
+                var admins = await userManager.GetUsersInRoleAsync("Admin");
+                if (!admins.Any(a => a.Id != user.Id && a.EmailConfirmed &&
+                    (!a.LockoutEnabled || a.LockoutEnd == null || a.LockoutEnd <= DateTimeOffset.UtcNow)))
+                    return Conflict(localizer["roleinuse"].Value);
+            }
+
+            if (remove.Length > 0 && !(await userManager.RemoveFromRolesAsync(user, remove)).Succeeded)
                 return BadRequest(localizer["cannotremoveroles"].Value);
-            }
-            var selectedRoles = dto.Roleproperties.Where(r => r.isselected).Select(r => r.RoleName).ToList();
-            result = await userManager.AddToRolesAsync(user, selectedRoles);
-            if (!result.Succeeded)
-            {
+            if (add.Length > 0 && !(await userManager.AddToRolesAsync(user, add)).Succeeded)
                 return BadRequest(localizer["cannotaddroles"].Value);
-            }
+
+            await transaction.CommitAsync();
             return Ok(localizer["rolesupdated"].Value);
         }
 
 
         [HttpGet("Permission/{roleId}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Roles.View")]
         public async Task<IActionResult> GetPermissions(string roleId)
         {
             var role = await roleManager.FindByIdAsync(roleId);
@@ -202,26 +216,31 @@ namespace Hospital.API.Controllers
         }
 
         [HttpPost("Permission/{roleId}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Roles.Edit")]
         public async Task<IActionResult> UpdatePermissions(string roleId, [FromBody] List<PermetionProperties> permissions)
         {
             var role = await roleManager.FindByIdAsync(roleId);
             if (role == null) return NotFound(localizer["rolenotfound"].Value);
 
-            // Remove all old claims
-            var currentClaims = await roleManager.GetClaimsAsync(role);
-            foreach (var claim in currentClaims.Where(c => c.Type == "Permission"))
-                await roleManager.RemoveClaimAsync(role, claim);
+            var allowed = await Permission.GetAllPermissions(roleManager);
+            if (permissions.Any(p => p == null || !allowed.Contains(p.PermetionName)))
+                return BadRequest(localizer["badRequest"].Value);
 
-            // Add only selected permissions
-            var selectedPermissions = permissions
-                .Where(p => p.isselected)
-                .Select(p => p.PermetionName)
-                .ToList();
+            var selectedPermissions = permissions.Where(p => p.isselected)
+                .Select(p => p.PermetionName).Distinct().ToList();
+            if (role.Name == "Admin" && !selectedPermissions.Contains("Permission.Roles.Edit"))
+                return Conflict("Retain permission to manage administrator access");
+            await using var transaction = await context.Database.BeginTransactionAsync();
+            var current = (await roleManager.GetClaimsAsync(role)).Where(c => c.Type == "Permission").ToList();
+            foreach (var claim in current.Where(c => !selectedPermissions.Contains(c.Value)))
+                if (!(await roleManager.RemoveClaimAsync(role, claim)).Succeeded)
+                    return Conflict(localizer["badRequest"].Value);
 
-            foreach (var perm in selectedPermissions)
-                await roleManager.AddClaimAsync(role, new Claim("Permission", perm));
+            foreach (var name in selectedPermissions.Except(current.Select(c => c.Value)))
+                if (!(await roleManager.AddClaimAsync(role, new Claim("Permission", name))).Succeeded)
+                    return Conflict(localizer["badRequest"].Value);
 
+            await transaction.CommitAsync();
             return Ok(new
             {
                 message = localizer["permissionsupdated"].Value,

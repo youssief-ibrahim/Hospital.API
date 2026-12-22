@@ -30,7 +30,7 @@ namespace Hospital.API.Controllers
             this.localizer = localizer;
         }
         [HttpGet]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Appointments.View")]
         public async Task<IActionResult> Getall()
         {
             var res = await GenAppoint.GetAll();
@@ -38,7 +38,7 @@ namespace Hospital.API.Controllers
             return Ok(data);
         }
         [HttpGet("{id}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Appointments.View")]
         public async Task<IActionResult> GetByid(int id)
         {
             var res = await GenAppoint.GetById(s=>s.AppointmentId==id);
@@ -54,7 +54,7 @@ namespace Hospital.API.Controllers
             var patient = await GenPatint.GetById(p => p.UserId == userid);
             if(patient == null) return NotFound("Patient not found");
 
-            var res = await GenAppoint.FindAll(s => s.PatientId == patient.UserId);
+            var res = await GenAppoint.FindAll(s => s.PatientId == patient.PatientId);
             if (res == null) return NotFound("Patient not found with this id");
 
             var data = mapper.Map<List<AllAppointmentDTO>>(res);
@@ -77,6 +77,7 @@ namespace Hospital.API.Controllers
             if(doctor.IsAvailable == false) return BadRequest("Doctor is not available");
             var appointment = mapper.Map<Appointment>(createAppointment);
             appointment.PatientId = patient.PatientId;
+            appointment.Status = "Pending";
             if(appointment.AppointmentDate < DateOnly.FromDateTime(DateTime.Now))
             {
                 return BadRequest("Appointment date cannot be in the past");
@@ -108,8 +109,11 @@ namespace Hospital.API.Controllers
             a.PatientId == patient.PatientId
              );
             if (appointment == null) return NotFound("Appointment not found");
+            if (appointment.Status != "Pending")
+                return Conflict("Only pending appointments can be changed");
             mapper.Map(updateAppointment, appointment);
             appointment.PatientId = patient.PatientId;
+            appointment.Status = "Pending";
             if (appointment.AppointmentDate < DateOnly.FromDateTime(DateTime.Now))
             {
                 return BadRequest("Appointment date cannot be in the past");
@@ -134,6 +138,8 @@ namespace Hospital.API.Controllers
             a.PatientId == patient.PatientId
              );
             if (appointment == null) return NotFound("Appointment not found");
+            if (appointment.Status != "Pending")
+                return Conflict("Only pending appointments can be changed");
 
             GenAppoint.delete(appointment);
             GenAppoint.Save();

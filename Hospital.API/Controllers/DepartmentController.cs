@@ -40,7 +40,7 @@ namespace Hospital.API.Controllers
             return Ok(data);
         }
         [HttpPost]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Departments.Create")]
         public async Task<IActionResult> CreateDepartment(CreateDepartmentDTO createDepartment)
         {
             if(!ModelState.IsValid)
@@ -54,7 +54,7 @@ namespace Hospital.API.Controllers
             return Ok(res);
         }
         [HttpPut("{id}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Departments.Edit")]
         public async Task<IActionResult> UpdateDepartment(int id,CreateDepartmentDTO createDepartment)
         {
             if(!ModelState.IsValid)
@@ -71,7 +71,7 @@ namespace Hospital.API.Controllers
             return Ok(res);
         }
         [HttpDelete("{id}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Departments.Delete")]
         public async Task<IActionResult> DeleteDepartment(int id)
         {
             var department = await GenDept.GetById(p => p.DepartmentId==id);

@@ -26,6 +26,7 @@ namespace Hospital.API.Filtter
             if (policyName.StartsWith("Permission", StringComparison.OrdinalIgnoreCase))
             {
                 var policy = new AuthorizationPolicyBuilder();
+                policy.RequireAuthenticatedUser();
                 policy.AddRequirements(new PermetionRequirment(policyName));
                 return Task.FromResult(policy.Build());
             }

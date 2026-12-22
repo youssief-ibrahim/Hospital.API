@@ -50,7 +50,9 @@ namespace Hospital.Core.Helper
             CreateMap<Room, AllRoomDTO>().ReverseMap();
 
             // Appointment
-            CreateMap<Appointment, CreateAppointmentDTO>().ReverseMap();
+            CreateMap<Appointment, CreateAppointmentDTO>().ReverseMap()
+                .ForMember(dest => dest.Status, opt => opt.Ignore())
+                .ForMember(dest => dest.PatientId, opt => opt.Ignore());
             CreateMap<Appointment,AllAppointmentDTO>().ReverseMap();
 
             // Laboratory
@@ -73,7 +75,7 @@ namespace Hospital.Core.Helper
 
             // Billing
             CreateMap<Billing, CreateBillingDTO>().ReverseMap()
-           .ForMember(dest => dest.AccountantId, opt => opt.MapFrom(src => src.AccountantId));
+           .ForMember(dest => dest.AccountantId, opt => opt.Ignore());
             CreateMap<Billing, AllBillingDTO>().ReverseMap();
         }
     }

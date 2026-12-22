@@ -28,7 +28,8 @@ namespace Hospital.EF.Reposatory
             {
                 new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
                 new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
-                new Claim(ClaimTypes.Name, user.UserName),
+                new Claim(ClaimTypes.Name, user.UserName!),
+                new Claim("sessionVersion", SessionVersion(user)),
             };
 
             var roles = await userManager.GetRolesAsync(user);
@@ -46,7 +47,7 @@ namespace Hospital.EF.Reposatory
                     // 2️⃣ Load Permissions assigned to this role
                     var roleClaims = await roleManager.GetClaimsAsync(roleEntity);
 
-                    foreach (var rc in roleClaims)
+                    foreach (var rc in roleClaims.Where(c => c.Type == "Permission"))
                     {
                         claims.Add(new Claim("Permission", rc.Value));
                     }
@@ -54,7 +55,7 @@ namespace Hospital.EF.Reposatory
             }
 
             var key = new SymmetricSecurityKey(
-                Encoding.UTF8.GetBytes(config["JWT:SigningKey"])
+                Encoding.UTF8.GetBytes(config["JWT:SigningKey"] ?? throw new InvalidOperationException("Missing JWT signing key"))
             );
 
             var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
@@ -62,13 +63,16 @@ namespace Hospital.EF.Reposatory
             var token = new JwtSecurityToken(
                 issuer: config["JWT:ValidIssuerIP"],
                 audience: config["JWT:ValidAudienceIP"],
-                expires: DateTime.Now.AddHours(1),
+                expires: DateTime.UtcNow.AddHours(1),
                 claims: claims,
                 signingCredentials: creds
             );
 
             return new JwtSecurityTokenHandler().WriteToken(token);
         }
+        public static string SessionVersion(ApplicationUser user) =>
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(user.SecurityStamp!)));
+
         public RefreshToken GenerateRefreshToken()
         {
             var random = new byte[32];
@@ -78,25 +82,27 @@ namespace Hospital.EF.Reposatory
             return new RefreshToken
             {
                 Token = Convert.ToBase64String(random),
-                CreatedOn = DateTime.Now,
-                ExpireOn = DateTime.Now.AddDays(10)
+                CreatedOn = DateTime.UtcNow,
+                ExpireOn = DateTime.UtcNow.AddDays(10)
             };
         }
         public async Task<bool> RevokeRefreshTokenAsync(string token, UserManager<ApplicationUser> userManager)
         {
+            if (token.Contains(':')) return false;
+            var digest = RefreshToken.Digest(token);
             var user = await userManager.Users
                 .Include(u => u.RefreshTokens)
-                .SingleOrDefaultAsync(u => u.RefreshTokens.Any(t => t.Token == token));
+                .SingleOrDefaultAsync(u => u.RefreshTokens.Any(t => t.Token == digest || t.Token == token));
 
             if (user == null)
                 return false;
 
-            var refreshToken = user.RefreshTokens.FirstOrDefault(t => t.Token == token);
+            var refreshToken = user.RefreshTokens.FirstOrDefault(t => t.Token == digest || t.Token == token);
 
             if (refreshToken == null || !refreshToken.IsActive)
                 return false;
 
-            refreshToken.RevokedOn = DateTime.Now;
+            refreshToken.RevokedOn = DateTime.UtcNow;
 
             var result = await userManager.UpdateAsync(user);
 

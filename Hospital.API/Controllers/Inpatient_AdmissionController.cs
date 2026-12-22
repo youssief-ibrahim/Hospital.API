@@ -40,7 +40,7 @@ namespace Hospital.API.Controllers
             this.contextl = contextl;
         }
         [HttpGet]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.InpatientAdmissions.View")]
         public async Task<IActionResult> Getall()
         {
             var res = await GenInpatient.GetAll();
@@ -48,7 +48,7 @@ namespace Hospital.API.Controllers
             return Ok(data);
         }
         [HttpGet("{id}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.InpatientAdmissions.View")]
         public async Task<IActionResult> GetByid(int id)
         {
             var res = await GenInpatient.GetById(s => s.Inpatient_AdmissionId == id);
@@ -71,11 +71,18 @@ namespace Hospital.API.Controllers
             return Ok(data);
         }
         [HttpGet("PatientAdmissions/{PatientId}")]
+        [Authorize(Roles = "Admin,Doctor,Patient")]
         public async Task<IActionResult> GetAdmissionsForPatient(int PatientId)
         {
-            var patient = await GenPatint.GetById(p => p.PatientId == PatientId);
-            if (patient == null) return NotFound("Patient not found");
-            var res = await GenInpatient.FindAll(i => i.PatientId == PatientId);
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
+                return Unauthorized();
+            bool admin = User.IsInRole("Admin");
+            bool doctor = User.IsInRole("Doctor");
+            bool self = User.IsInRole("Patient") &&
+                await GenPatint.GetById(p => p.PatientId == PatientId && p.UserId == userId) != null;
+            if (!admin && !doctor && !self) return Forbid();
+            var res = await GenInpatient.FindAll(i => i.PatientId == PatientId &&
+                (admin || self || (doctor && i.Doctor.UserId == userId)));
             if(res.Count == 0) return NotFound("No admissions found for this patient");
             var data = mapper.Map<List<AllInpatient_AdmissionDTO>>(res);
             return Ok(data);
@@ -118,6 +125,7 @@ namespace Hospital.API.Controllers
             inpatient.DoctorId = doctor.DoctorId;
             inpatient.PatientId = appoiment.PatientId;
             inpatient.AdmissionDate = DateTime.Now;
+            inpatient.DischargeDate = null;
 
             using var transaction = await contextl.Database.BeginTransactionAsync();
 
@@ -150,6 +158,7 @@ namespace Hospital.API.Controllers
 
             var inpatient = await GenInpatient.GetById(i => i.Inpatient_AdmissionId == Inpatient_AdmissionId);
             if (inpatient == null) return NotFound("Inpatient_Admission not found");
+            if (inpatient.DoctorId != doctor.DoctorId) return Forbid();
             if (inpatient.DischargeDate != null) return BadRequest("Patient already discharged");
 
             var room = await GenRoom.GetById(r => r.RoomId == inpatient.RoomId);

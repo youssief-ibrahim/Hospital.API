@@ -6,7 +6,7 @@ namespace Hospital.API.Filtter
     {
         protected override Task HandleRequirementAsync(AuthorizationHandlerContext context, PermetionRequirment requirement)
         {
-            if (context.User == null)
+            if (context.User.Identity?.IsAuthenticated != true)
                 return Task.CompletedTask;
             var canacess = context.User.Claims.Any(r => r.Type == "Permission" && r.Value == requirement.Permission);
 

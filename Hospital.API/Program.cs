@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Threading.RateLimiting;
 using System.Text;
 using System.Threading.Tasks;
 using Castle.Core.Smtp;
@@ -27,17 +28,42 @@ namespace Hospital.API
         public static async Task Main(string[] args)
         {
             var builder = WebApplication.CreateBuilder(args);
+            ConfigureServices(builder);
+            var app = builder.Build();
 
-            // Add services to the container.
+
+            using (var scope = app.Services.CreateScope())
+            {
+                var services = scope.ServiceProvider;
+                var userManager = services.GetRequiredService<UserManager<ApplicationUser>>();
+                var rolemanger = services.GetRequiredService<RoleManager<ApplicationRole>>();
+
+                var adminRole = await rolemanger.FindByNameAsync("Admin");
+                var initializePermissions = adminRole == null ||
+                    !(await rolemanger.GetClaimsAsync(adminRole)).Any(c => c.Type == "Permission");
+                await DefaultRoles.SeedAsync(rolemanger);
+                await DefultUser.GenerateAdmin(userManager, rolemanger);
+                if (initializePermissions) await DefultUser.SeedAdminAllPermissions(rolemanger);
+            }
+
+            ConfigurePipeline(app);
+            app.Run();
+        }
+
+        private const string MyAllowSpecificOrigins = "_myAllowSpecificOrigins";
+
+        public static void ConfigureServices(WebApplicationBuilder builder)
+        {
             builder.Services.AddControllers();
 
-            var MyAllowSpecificOrigins = "_myAllowSpecificOrigins";
             builder.Services.AddCors(options =>
             {
                 options.AddPolicy(name: MyAllowSpecificOrigins,
                                   policy =>
                                   {
-                                      policy.AllowAnyOrigin();
+                                      var origins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
+                                      if (origins?.Length > 0) policy.WithOrigins(origins);
+                                      else policy.AllowAnyOrigin();
                                       policy.AllowAnyMethod();
                                       policy.AllowAnyHeader();
                                   });
@@ -50,6 +76,7 @@ namespace Hospital.API
             builder.Services.AddIdentity<ApplicationUser, ApplicationRole>(option =>
             {
                 option.SignIn.RequireConfirmedEmail = true;
+                option.User.RequireUniqueEmail = true;
             }).AddEntityFrameworkStores<ApplicationDbContext>().AddDefaultTokenProviders();
 
             builder.Services.AddScoped<IEmailService, EmailSender>();
@@ -70,6 +97,18 @@ namespace Hospital.API
             option.ValidationInterval = TimeSpan.Zero
            );
 
+            builder.Services.AddRateLimiter(options =>
+            {
+                options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+                options.AddPolicy("accounts", context => RateLimitPartition.GetFixedWindowLimiter(
+                    (context.Connection.RemoteIpAddress, context.GetEndpoint()?.DisplayName),
+                    _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 10,
+                        Window = TimeSpan.FromMinutes(1)
+                    }));
+            });
+
             builder.Services.AddEndpointsApiExplorer();
 
 
@@ -81,12 +120,15 @@ namespace Hospital.API
 
             }).AddJwtBearer(option => // vervifed
             {
+                option.Events = new JwtBearerEvents { OnTokenValidated = ValidateSession.CheckAsync };
                 option.RequireHttpsMetadata = true;
                 option.SaveToken = true;  // still token is valied
                 option.TokenValidationParameters = new TokenValidationParameters
                 {
+                    ValidateLifetime = true,
+                    ValidAlgorithms = new[] { SecurityAlgorithms.HmacSha256 },
                     ValidateIssuerSigningKey = true,
-                    IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(builder.Configuration["JWT:SigningKey"])),
+                    IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(builder.Configuration["JWT:SigningKey"] ?? throw new InvalidOperationException("Missing JWT signing key"))),
                     ValidateIssuer = true,
                     ValidIssuer = builder.Configuration["JWT:ValidIssuerIP"],
                     ValidateAudience = true,
@@ -158,21 +200,10 @@ namespace Hospital.API
                 //options.SupportedUICultures = SupportedCulter;
 
             });
+        }
 
-            var app = builder.Build();
-
-
-            using (var scope = app.Services.CreateScope())
-            {
-                var services = scope.ServiceProvider;
-                var userManager = services.GetRequiredService<UserManager<ApplicationUser>>();
-                var rolemanger = services.GetRequiredService<RoleManager<ApplicationRole>>();
-
-                await DefaultRoles.SeedAsync(rolemanger);
-                await DefultUser.GenerateAdmin(userManager, rolemanger);
-                await DefultUser.SeedAdminAllPermissions(rolemanger);
-            }
-
+        public static void ConfigurePipeline(WebApplication app)
+        {
             // Configure the HTTP request pipeline.
             if (app.Environment.IsDevelopment())
             {
@@ -190,13 +221,13 @@ namespace Hospital.API
 
             app.UseHttpsRedirection();
 
+            app.UseRouting();
+            app.UseCors(MyAllowSpecificOrigins);
+            app.UseRateLimiter();
+            app.UseAuthentication();
             app.UseAuthorization();
 
-            app.UseCors(MyAllowSpecificOrigins);
-
             app.MapControllers();
-
-            app.Run();
         }
     }
 }

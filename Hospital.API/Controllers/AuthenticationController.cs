@@ -11,6 +11,7 @@ namespace Hospital.API.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public class AuthenticationController : ControllerBase
     {
         private readonly UserManager<ApplicationUser> userManager;
@@ -25,126 +26,88 @@ namespace Hospital.API.Controllers
             this.localizer = localizer;
         }
         [HttpPost("login")]
-        public async Task<IActionResult> Login(LoginDTO dto)
+        [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting("accounts")]
+        public async Task<IActionResult> Login(LoginDTO dto, [FromServices] SignInManager<ApplicationUser> signInManager)
         {
             var user = await userManager.FindByNameAsync(dto.UserName);
-
-            if (user == null)
-                return BadRequest(localizer["invalidusername"].Value);
-
-            if (!await userManager.CheckPasswordAsync(user, dto.Password))
+            if (user == null || !(await signInManager.CheckPasswordSignInAsync(user, dto.Password, true)).Succeeded)
                 return BadRequest(localizer["invalidpassword"].Value);
-            if (!user.EmailConfirmed)
-                return BadRequest(localizer["emailnotconfirmed"].Value);
 
-            // Generate access token
-            var accessToken = await tokenService.GenerateJwtToken(user, userManager, roleManager);
-
-           var activetoken = user.RefreshTokens.FirstOrDefault(t => t.IsActive);
-            RefreshToken refreshToken;
-            if (activetoken != null)
-            {
-                refreshToken=activetoken;
-            }
-            else
-            {
-                refreshToken = tokenService.GenerateRefreshToken();
-                user.RefreshTokens.Add(refreshToken);
-                await userManager.UpdateAsync(user);
-            }
-            
-
-            SetRefreshTokenInCookie(refreshToken.Token, refreshToken.ExpireOn);
-
-            return Ok(new TokenResnoseDTO
-            {
-                Token = accessToken,
-                RefreshToken = refreshToken.Token,
-                RefreshTokenExpires = refreshToken.ExpireOn,
-                IsAuthanticated = true
-            });
+            return await IssueSession(user);
         }
-        // remember me 
+
         [HttpGet("Remember_me")]
         public async Task<IActionResult> RememberMe()
         {
-            var refreshToken = Request.Cookies["refreshToken"];
-            if (string.IsNullOrEmpty(refreshToken))
-                return BadRequest(localizer["tokenisrequired"].Value);
-            var user = await userManager.Users
-                .Include(x => x.RefreshTokens)
-                .SingleOrDefaultAsync(x => x.RefreshTokens.Any(t => t.Token == refreshToken));
-            if (user == null)
-                return BadRequest(localizer["invalidrefreshtoken"].Value);
-            var storedToken = user.RefreshTokens.FirstOrDefault(t => t.Token == refreshToken);
-            if (storedToken == null || !storedToken.IsActive)
-                return BadRequest(localizer["invalidorrevokedrefreshtoken"].Value);
-            var accessToken = await tokenService.GenerateJwtToken(user, userManager, roleManager);
-            return Ok(new TokenResnoseDTO
-            {
-                Token = accessToken,
-                RefreshToken = storedToken.Token,
-                RefreshTokenExpires = storedToken.ExpireOn,
-                IsAuthanticated = true
-            });
+            return await Renew(Request.Cookies["refreshToken"], false);
         }
+
         [HttpPost("logout")]
         public async Task<IActionResult> Logout()
         {
-            var refreshToken = Request.Cookies["refreshToken"];
-            if (string.IsNullOrEmpty(refreshToken))
+            var token = Request.Cookies["refreshToken"];
+            if (string.IsNullOrEmpty(token))
                 return BadRequest(localizer["tokenisrequired"].Value);
-            var result = await tokenService.RevokeRefreshTokenAsync(refreshToken, userManager);
-            if (!result)
-                return BadRequest(localizer["tokeninvalidoralreadyrevoked"].Value);
+
             Response.Cookies.Delete("refreshToken");
+            if (!await tokenService.RevokeRefreshTokenAsync(token, userManager))
+                return BadRequest(localizer["tokeninvalidoralreadyrevoked"].Value);
             return Ok(localizer["loggedoutsuccessfully"].Value);
         }
-        [HttpPost("refresh-token")]
-        public async Task<IActionResult> RefreshToken( string refreshToken)
-        {
-            var user = await userManager.Users
-                .Include(x => x.RefreshTokens)
-                .SingleOrDefaultAsync(x => x.RefreshTokens.Any(t => t.Token == refreshToken));
 
-            if (user == null)
+        [HttpPost("refresh-token")]
+        public async Task<IActionResult> RefreshToken([FromQuery] string? refreshToken,
+            [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] RevokeToken? body = null)
+        {
+            // Existing query clients keep their token. JSON and cookie clients receive a rotated token.
+            return await Renew(body?.Token ?? refreshToken ?? Request.Cookies["refreshToken"],
+                body?.Token != null || refreshToken == null);
+        }
+
+        private async Task<IActionResult> Renew(string? token, bool rotate)
+        {
+            if (string.IsNullOrWhiteSpace(token) || token.Contains(':') || token.Length > 256)
                 return BadRequest(localizer["invalidrefreshtoken"].Value);
 
-            var storedToken = user.RefreshTokens.FirstOrDefault(t => t.Token == refreshToken);
-
-            if (storedToken == null || !storedToken.IsActive)
+            var digest = Hospital.Core.Models.RefreshToken.Digest(token);
+            var user = await userManager.Users.SingleOrDefaultAsync(u =>
+                u.RefreshTokens.Any(t => t.Token == digest || t.Token == token));
+            var stored = user?.RefreshTokens.FirstOrDefault(t => t.Token == digest || t.Token == token);
+            if (user == null || stored == null || !stored.IsActive || !user.EmailConfirmed ||
+                await userManager.IsLockedOutAsync(user))
                 return BadRequest(localizer["invalidorrevokedrefreshtoken"].Value);
 
-            // 🔥 If NOT EXPIRED → use it (DO NOT create new)
-            if (storedToken.ExpireOn > DateTime.Now)
+            if (rotate)
             {
-                var newAccessToken = await tokenService.GenerateJwtToken(user, userManager, roleManager);
-
-                return Ok(new TokenResnoseDTO
-                {
-                    Token = newAccessToken,
-                    RefreshToken = storedToken.Token,
-                    RefreshTokenExpires = storedToken.ExpireOn,
-                    IsAuthanticated = true
-                });
+                stored.RevokedOn = DateTime.UtcNow;
+                return await IssueSession(user);
             }
+            return await SessionResponse(user, token, DateTime.SpecifyKind(stored.ExpireOn, DateTimeKind.Utc));
+        }
 
-            // ❗ If EXPIRED → create a new refresh token
-            var newRefresh = tokenService.GenerateRefreshToken();
-            user.RefreshTokens.Add(newRefresh);
-            await userManager.UpdateAsync(user);
+        private async Task<IActionResult> IssueSession(ApplicationUser user)
+        {
+            var refresh = tokenService.GenerateRefreshToken();
+            var token = refresh.Token;
+            refresh.Token = Hospital.Core.Models.RefreshToken.Digest(token);
+            user.RefreshTokens.Add(refresh);
+            if (!(await userManager.UpdateAsync(user)).Succeeded)
+                return Conflict(localizer["invalidrefreshtoken"].Value);
 
-            var accessToken2 = await tokenService.GenerateJwtToken(user, userManager, roleManager);
+            SetRefreshTokenInCookie(token, refresh.ExpireOn);
+            return await SessionResponse(user, token, refresh.ExpireOn);
+        }
 
+        private async Task<IActionResult> SessionResponse(ApplicationUser user, string token, DateTime expires)
+        {
             return Ok(new TokenResnoseDTO
             {
-                Token = accessToken2,
-                RefreshToken = newRefresh.Token,
-                RefreshTokenExpires = newRefresh.ExpireOn,
+                Token = await tokenService.GenerateJwtToken(user, userManager, roleManager),
+                RefreshToken = token,
+                RefreshTokenExpires = expires,
                 IsAuthanticated = true
             });
         }
-
 
         [HttpPost("revoke-token")]
         public async Task<IActionResult> RevokeToken([FromBody] RevokeToken model)
@@ -167,6 +130,8 @@ namespace Hospital.API.Controllers
             var options = new CookieOptions
             {
                 HttpOnly = true,
+                Secure = true,
+                SameSite = SameSiteMode.Lax,
                 Expires = expire
             };
 

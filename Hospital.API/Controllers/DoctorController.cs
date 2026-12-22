@@ -27,7 +27,7 @@ namespace Hospital.API.Controllers
             this.localizer = localizer;
         }
         [HttpGet]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Doctors.View")]
         public async Task<IActionResult> Getall()
         {
             var res = await GenDoctor.GetAll();
@@ -35,7 +35,7 @@ namespace Hospital.API.Controllers
             return Ok(data);
         }
         [HttpGet("Departmet/{id}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Doctors.View")]
         public async Task<IActionResult> GetallwithDepartment(int id)
         {
             var res = await GenDoctor.FindAll(s => s.DepartmentId == id,s=>s.Department);
@@ -43,7 +43,7 @@ namespace Hospital.API.Controllers
             return Ok(data);
         }
         [HttpGet("{id}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Doctors.View")]
         public async Task<IActionResult> Getbyid(int id)
         {
             var res = await GenDoctor.GetById(s => s.DoctorId == id);

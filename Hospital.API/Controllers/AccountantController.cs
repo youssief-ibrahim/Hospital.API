@@ -28,7 +28,7 @@ namespace Hospital.API.Controllers
             this.localizer = localizer;
         }
         [HttpGet]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Accountant.View")]
         public async Task<IActionResult> Getall()
         {
             var res = await GensAccountant.GetAll();
@@ -37,7 +37,7 @@ namespace Hospital.API.Controllers
             return Ok(data);
         }
         [HttpGet("{id}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Accountant.View")]
         public async Task<IActionResult> Getbyid(int id)
         {
             var res = await GensAccountant.GetById(s => s.AccountantId == id);
@@ -72,6 +72,7 @@ namespace Hospital.API.Controllers
             var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
 
             var accountant = await GensAccountant.GetById(p => p.UserId == userId);
+            if (accountant == null) return NotFound("Accountant not found");
             mapper.Map(updateAccountant, accountant);
 
             accountant.UserId = userId;
@@ -82,11 +83,14 @@ namespace Hospital.API.Controllers
             return Ok(res);
         }
         [HttpDelete("{id}")]
-        [Authorize] // role added for security
+        [Authorize(Roles = "Admin", Policy = "Permission.Accountant.Delete")]
         public async Task<IActionResult> DeleteAccountant(int id)
         {
             var accountant = await GensAccountant.GetById(a => a.AccountantId == id);
             if (accountant == null) return NotFound("Accountant not found");
+
+            if (await GensAccountant.GetById(a => a.AccountantId == id && a.Billings.Any()) != null)
+                return Conflict("Accountant has associated bills");
 
             GensAccountant.delete(accountant);
             GensAccountant.Save();

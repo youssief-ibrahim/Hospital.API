@@ -19,7 +19,7 @@ namespace Hospital.Core.Models
         public Doctor? Doctor { get; set; }
         public Staff? staff { get; set; } 
         public Patient? Patient { get; set; }
-        public  List<RefreshToken>? RefreshTokens { get; set; }
+        public  List<RefreshToken> RefreshTokens { get; set; } = new List<RefreshToken>();
 
 
     }

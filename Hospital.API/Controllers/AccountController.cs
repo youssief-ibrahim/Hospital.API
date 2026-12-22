@@ -1,158 +1,111 @@
 ﻿using System.ComponentModel.DataAnnotations;
-using System.Security.Claims;
+using System.Security.Cryptography;
 using Hospital.Core.DTO.Auth;
 using Hospital.Core.IReposatory;
 using Hospital.Core.Models;
+using Hospital.EF.Data;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Localization;
-using Microsoft.VisualBasic;
-using Microsoft.Win32;
 
 namespace Hospital.API.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [EnableRateLimiting("accounts")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public class AccountController : ControllerBase
     {
         private readonly UserManager<ApplicationUser> userManager;
-        private readonly RoleManager<ApplicationRole> roleManager;
+        private readonly ApplicationDbContext context;
+        private readonly IDataProtectionProvider protection;
         private readonly IEmailService emailService;
         private readonly IStringLocalizer<AccountController> localizer;
 
-        public AccountController(UserManager<ApplicationUser> userManager, RoleManager<ApplicationRole> roleManager, IEmailService emailService, IStringLocalizer<AccountController> localizer)
+        public AccountController(UserManager<ApplicationUser> userManager, ApplicationDbContext context,
+            IDataProtectionProvider protection, IEmailService emailService, IStringLocalizer<AccountController> localizer)
         {
             this.userManager = userManager;
-            this.roleManager = roleManager;
+            this.context = context;
+            this.protection = protection;
             this.emailService = emailService;
             this.localizer = localizer;
         }
+
         [HttpPost("Regiser")]
         public async Task<IActionResult> Register(RegisterDTO registerDTO)
         {
-            if (!ModelState.IsValid)
-                return BadRequest(ModelState);
-
-            if (await userManager.FindByEmailAsync(registerDTO.Email)!=null)
+            if (await userManager.FindByEmailAsync(registerDTO.Email) != null)
                 return BadRequest(localizer["email"].Value);
-
-            if (await userManager.FindByNameAsync(registerDTO.UserName)!=null)
+            if (await userManager.FindByNameAsync(registerDTO.UserName) != null)
                 return BadRequest(localizer["username"].Value);
 
-            if (!new EmailAddressAttribute().IsValid(registerDTO.Email))
-                return BadRequest(localizer["invalidemailformate"].Value);
-
-            ApplicationUser user = new ApplicationUser() { 
-             Name=registerDTO.Name,
-             UserName=registerDTO.UserName,
-             Email=registerDTO.Email,
-            }; 
-            var result = await userManager.CreateAsync(user,registerDTO.Password);
-            if(result.Succeeded)
+            var user = new ApplicationUser
             {
-                ApplicationUser users = new ApplicationUser();
-                Random generator = new Random();
-                string code = generator.Next(0, 1000000).ToString("D6");
-                user.Code = code;
-                user.CodeExpiry=DateTime.Now.AddMinutes(5);
-                await userManager.UpdateAsync(user);
+                Name = registerDTO.Name,
+                UserName = registerDTO.UserName,
+                Email = registerDTO.Email
+            };
 
-                await emailService.SendEmailAsync(
-                    Email: registerDTO.Email,
-                    subject: localizer["confirmationEmail"].Value,
-                    body: $"{localizer["confirmEmailCode"].Value} {code}"
-                    );
-                await userManager.AddToRoleAsync(user, "Accountant");
-                return Ok($"{localizer["accountCreatedCheckEmail"].Value} \"{registerDTO.Email}\" .");
+            string code;
+            await using (var transaction = await context.Database.BeginTransactionAsync())
+            {
+                var result = await userManager.CreateAsync(user, registerDTO.Password);
+                if (!result.Succeeded) return IdentityErrors(result);
+
+                code = IssueCode(user, "confirm");
+                result = await userManager.AddToRoleAsync(user, "Patient");
+                if (!result.Succeeded) return IdentityErrors(result);
+                await transaction.CommitAsync();
             }
 
-            foreach (var item in result.Errors)
-                ModelState.AddModelError("Password", item.Description);
-
-            return BadRequest(ModelState);
+            await SendConfirmation(registerDTO.Email, code);
+            return Ok($"{localizer["accountCreatedCheckEmail"].Value} \"{registerDTO.Email}\" .");
         }
+
         [HttpGet("ConfirmEmail")]
-        public async Task<IActionResult> Confirmmail(string email,string code)
+        public async Task<IActionResult> Confirmmail(string email, string code)
         {
             var user = await userManager.FindByEmailAsync(email);
-            if (user==null)
-                return NotFound(localizer["usernotfound"].Value);
-
-            if (user.Code!=code)
+            if (user == null || !await VerifyCode(user, "confirm", code))
                 return BadRequest(localizer["invalidcode"].Value);
 
-            if (user.CodeExpiry < DateTime.Now)
-                return BadRequest(localizer["codeexpired"].Value);
-
-            var token=await userManager.GenerateEmailConfirmationTokenAsync(user);
-            var result=await userManager.ConfirmEmailAsync(user, token);
-            if(result.Succeeded)
-            {
-                user.Code = null;
-                user.CodeExpiry = null;
-                await userManager.UpdateAsync(user);
-                return Ok(localizer["confirmemail"].Value);
-            }
-
-            foreach (var error in result.Errors)
-            {
-                ModelState.AddModelError(string.Empty, error.Description);
-            }
-            return BadRequest(ModelState);
+            var token = await userManager.GenerateEmailConfirmationTokenAsync(user);
+            var result = await userManager.ConfirmEmailAsync(user, token);
+            return result.Succeeded ? Ok(localizer["confirmemail"].Value) : IdentityErrors(result);
         }
+
         [HttpGet("ResendCode")]
         public async Task<IActionResult> ResendCode(string email)
         {
             var user = await userManager.FindByEmailAsync(email);
-            if (user == null) 
-                return NotFound(localizer["usernotfound"].Value);
-
-            Random generator = new Random();
-            string code = generator.Next(0, 1000000).ToString("D6");
-            user.Code = code;
-            user.CodeExpiry = DateTime.Now.AddMinutes(5);
-            await userManager.UpdateAsync(user);
-
-            await emailService.SendEmailAsync(
-                Email: email,
-                subject: localizer["confirmyouremail"].Value,
-                body: $"{localizer["confirmEmailCode"].Value} {code}"
-                );
+            if (user != null && !user.EmailConfirmed)
+            {
+                var code = IssueCode(user, "confirm");
+                var result = await userManager.UpdateAsync(user);
+                if (!result.Succeeded) return IdentityErrors(result);
+                await SendConfirmation(user.Email!, code);
+            }
             return Ok($"{localizer["confirmationCodeResent"].Value} \"{email}\"");
-
         }
+
         [HttpPut("ChangeEmail")]
         [Authorize]
-        public async Task<IActionResult> ChangeEmail(string newemail)
+        public async Task<IActionResult> ChangeEmail([EmailAddress] string newemail)
         {
-            var userid= User.FindFirstValue(ClaimTypes.NameIdentifier);
-            if(string.IsNullOrEmpty(userid)) return Unauthorized();
-            var user = await userManager.FindByIdAsync(userid);
-
-            if (user == null) 
-                return NotFound(localizer["usernotfound"].Value);
-
-            var existingUser = await userManager.FindByEmailAsync(newemail);
-            if (existingUser != null)
+            var user = await userManager.GetUserAsync(User);
+            if (user == null) return Unauthorized();
+            if (await userManager.FindByEmailAsync(newemail) != null)
                 return BadRequest(localizer["email"].Value);
 
-            user.Email = newemail;
-
-            Random generator = new Random();
-            string code = generator.Next(0, 1000000).ToString("D6");
-            user.Code = code;
-            user.CodeExpiry = DateTime.Now.AddMinutes(5);
-            user.RefrenceNewEmail = newemail;
-            await userManager.UpdateAsync(user);
-
-            await emailService.SendEmailAsync(
-                Email: newemail,
-                subject: localizer["confirmyouremail"].Value,
-                body: $"{localizer["confirmEmailCode"].Value} {code}"
-             );
+            var code = IssueCode(user, "change", newemail);
+            var result = await userManager.UpdateAsync(user);
+            if (!result.Succeeded) return IdentityErrors(result);
+            await SendConfirmation(newemail, code);
             return Ok($"{localizer["confirmationCodeResent"].Value} {newemail}");
         }
 
@@ -160,106 +113,137 @@ namespace Hospital.API.Controllers
         [Authorize]
         public async Task<IActionResult> ConfirmEmailChange(string code)
         {
-            var userid = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            if (string.IsNullOrEmpty(userid)) return Unauthorized();
-            var user = await userManager.FindByIdAsync(userid);
-            if (user == null)
-                return NotFound(localizer["usernotfound"].Value);
-
-            if (user.Code != code)
-                return BadRequest(localizer["invalidcode"].Value);
-
-            if (user.CodeExpiry < DateTime.Now)
-                return BadRequest(localizer["codeexpired"].Value);
-
+            var user = await userManager.GetUserAsync(User);
+            if (user == null) return Unauthorized();
             var newmail = user.RefrenceNewEmail;
+            if (string.IsNullOrWhiteSpace(newmail) || !await VerifyCode(user, "change", code))
+                return BadRequest(localizer["invalidcode"].Value);
+            if (await userManager.FindByEmailAsync(newmail) != null)
+                return BadRequest(localizer["email"].Value);
+
             var token = await userManager.GenerateChangeEmailTokenAsync(user, newmail);
+            RevokeSessions(user);
             var result = await userManager.ChangeEmailAsync(user, newmail, token);
-            if(result.Succeeded)
-            {
-                user.Code = null;
-                user.RefrenceNewEmail = null;
-                user.CodeExpiry = null;
-                await userManager.UpdateAsync(user);
-                return Ok(localizer["emailChangeSuccess"].Value);
-            }
-            foreach (var error in result.Errors)
-            {
-                ModelState.AddModelError(string.Empty, error.Description);
-            }
-            return BadRequest(ModelState);
+            return result.Succeeded ? Ok(localizer["emailChangeSuccess"].Value) : IdentityErrors(result);
         }
+
         [HttpPut("ChangePassword")]
         [Authorize]
-        public async Task<IActionResult> changePassword(string currentPassword, string newpassword)
+        public async Task<IActionResult> changePassword([FromQuery] string? currentPassword, [FromQuery] string? newpassword,
+            [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ChangePasswordDTO? body = null)
         {
-            var userid = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            if (string.IsNullOrEmpty(userid)) return Unauthorized();
-            var user = await userManager.FindByIdAsync(userid);
-            if (user == null)
-                return NotFound(localizer["usernotfound"].Value);
+            if (body != null)
+            {
+                currentPassword = body.CurrentPassword;
+                newpassword = body.NewPassword;
+            }
+            if (string.IsNullOrWhiteSpace(currentPassword) || string.IsNullOrWhiteSpace(newpassword) ||
+                currentPassword == newpassword) return BadRequest(localizer["badRequest"].Value);
+            var user = await userManager.GetUserAsync(User);
+            if (user == null) return Unauthorized();
 
-            if (currentPassword == newpassword)
-                return BadRequest("new password must be diffrent from current password");
-
+            ClearCode(user);
+            RevokeSessions(user);
             var result = await userManager.ChangePasswordAsync(user, currentPassword, newpassword);
-            if (result.Succeeded)
-            {
-                return Ok(localizer["passwordChangedSuccessfully"].Value);
-            }
-            foreach (var error in result.Errors)
-            {
-                ModelState.AddModelError(string.Empty, error.Description);
-            }
-            return BadRequest(ModelState);
+            return result.Succeeded ? Ok(localizer["passwordChangedSuccessfully"].Value) : IdentityErrors(result);
         }
+
         [HttpPost("ForgotPassword")]
         public async Task<IActionResult> ForgetPassword(string Email)
         {
-            var user=  await userManager.FindByEmailAsync(Email);
-            if (user == null) return NotFound(localizer["usernotfound"].Value);
-
-            Random generator = new Random();
-            string code = generator.Next(0, 1000000).ToString("D6");
-            user.Code = code;
-            user.CodeExpiry = DateTime.Now.AddMinutes(5);
-            await userManager.UpdateAsync(user);
-            await emailService.SendEmailAsync(
-                Email: Email,
-                subject: localizer["resetPasswordCodeTitle"].Value,
-                body: $"{localizer["resetPasswordCodeMessage"].Value} {code}"
-                );
+            var user = await userManager.FindByEmailAsync(Email);
+            if (user != null && user.EmailConfirmed)
+            {
+                var code = IssueCode(user, "reset");
+                if ((await userManager.UpdateAsync(user)).Succeeded)
+                    await emailService.SendEmailAsync(user.Email!, localizer["resetPasswordCodeTitle"].Value,
+                        $"{localizer["resetPasswordCodeMessage"].Value} {code}");
+            }
             return Ok($"{localizer["passwordResetCodeSent"].Value} {Email}");
         }
-        [HttpPost("ResetPassword")]
-        public async Task<IActionResult> ResetPassword(string Email,string code,string NewPassword)
-        {
-            var user = await userManager.FindByEmailAsync(Email);
-            if (user == null)
-                return NotFound(localizer["usernotfound"].Value);
-            if (user.Code != code)
-                return BadRequest("Invalid code");
 
-            if (user.CodeExpiry < DateTime.Now)
-                return BadRequest("Code expired");
+        [HttpPost("ResetPassword")]
+        public async Task<IActionResult> ResetPassword([FromQuery] string? Email, [FromQuery] string? code,
+            [FromQuery] string? NewPassword, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ResetPassword? body = null)
+        {
+            if (body != null)
+            {
+                Email = body.Email;
+                code = body.Code;
+                NewPassword = body.NewPassword;
+            }
+            if (string.IsNullOrWhiteSpace(Email) || string.IsNullOrWhiteSpace(code) || string.IsNullOrWhiteSpace(NewPassword))
+                return BadRequest(localizer["badRequest"].Value);
+            var user = await userManager.FindByEmailAsync(Email);
+            if (user == null || !await VerifyCode(user, "reset", code))
+                return BadRequest(localizer["invalidcode"].Value);
 
             var token = await userManager.GeneratePasswordResetTokenAsync(user);
+            RevokeSessions(user);
             var result = await userManager.ResetPasswordAsync(user, token, NewPassword);
-
-            if (result.Succeeded)
-            {
-                user.Code = null;
-                user.CodeExpiry = null;
-                await userManager.UpdateAsync(user);
-                return Ok(localizer["passwordResetSuccess"].Value);
-            }
-            foreach (var error in result.Errors)
-            {
-                ModelState.AddModelError(string.Empty, error.Description);
-            }
-            return BadRequest(ModelState);
-
+            return result.Succeeded ? Ok(localizer["passwordResetSuccess"].Value) : IdentityErrors(result);
         }
 
+        private Task SendConfirmation(string email, string code) =>
+            emailService.SendEmailAsync(email, localizer["confirmationEmail"].Value,
+                $"{localizer["confirmEmailCode"].Value} {code}");
+
+        private IDataProtector CodeProtector(ApplicationUser user, string purpose) =>
+            protection.CreateProtector("Hospital.OTP", purpose, user.Id.ToString(), user.SecurityStamp!,
+                user.RefrenceNewEmail ?? user.Email!);
+
+        private string IssueCode(ApplicationUser user, string purpose, string? newEmail = null)
+        {
+            user.RefrenceNewEmail = newEmail;
+            var code = RandomNumberGenerator.GetInt32(1000000).ToString("D6");
+            user.Code = "5:" + CodeProtector(user, purpose).Protect(code);
+            user.CodeExpiry = DateTime.UtcNow.AddMinutes(5);
+            return code;
+        }
+
+        private async Task<bool> VerifyCode(ApplicationUser user, string purpose, string code)
+        {
+            var parts = user.Code?.Split(':', 2);
+            if (parts == null || parts.Length != 2 || !int.TryParse(parts[0], out var attempts) ||
+                attempts <= 0 || user.CodeExpiry == null || user.CodeExpiry <= DateTime.UtcNow)
+                return false;
+            try
+            {
+                if (CodeProtector(user, purpose).Unprotect(parts[1]) == code)
+                {
+                    // Identity saves the cleared challenge together with the account change.
+                    ClearCode(user);
+                    return true;
+                }
+            }
+            catch (CryptographicException)
+            {
+                // Wrong purpose or invalid protected payload.
+            }
+            if (attempts == 1) ClearCode(user);
+            else user.Code = $"{attempts - 1}:{parts[1]}";
+            await userManager.UpdateAsync(user);
+            return false;
+        }
+
+        private static void ClearCode(ApplicationUser user)
+        {
+            user.Code = null;
+            user.CodeExpiry = null;
+            user.RefrenceNewEmail = null;
+        }
+
+        private static void RevokeSessions(ApplicationUser user)
+        {
+            foreach (var token in user.RefreshTokens.Where(t => t.RevokedOn == null))
+                token.RevokedOn = DateTime.UtcNow;
+        }
+
+        private IActionResult IdentityErrors(IdentityResult result)
+        {
+            foreach (var error in result.Errors)
+                ModelState.AddModelError(string.Empty, error.Description);
+            return BadRequest(ModelState);
+        }
     }
 }

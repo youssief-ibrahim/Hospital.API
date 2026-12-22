@@ -6,6 +6,7 @@ using Hospital.Core.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Localization;
 
 namespace Hospital.API.Controllers
@@ -27,7 +28,7 @@ namespace Hospital.API.Controllers
             this.GenDept = GenDept;
         }
         [HttpGet]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Staffs.View")]
         public async Task<IActionResult> Getall()
         {
             var res = await Genstaff.GetAll();
@@ -35,7 +36,7 @@ namespace Hospital.API.Controllers
             return Ok(data);
         }
         [HttpGet("{id}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Staffs.View")]
         public async Task<IActionResult> Getbyid(int id)
         {
             var res = await Genstaff.GetById(s => s.StaffId == id);
@@ -44,7 +45,7 @@ namespace Hospital.API.Controllers
             return Ok(data);
         }
         [HttpGet("Search")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Staffs.View")]
         public async Task<IActionResult> Searchstaff([FromQuery] string Name)
         {
             string name=Name.ToLower().Trim();
@@ -53,13 +54,18 @@ namespace Hospital.API.Controllers
             return Ok(data);
         }
         [HttpPost]
-        [Authorize(Roles = "Staff")]
-        public async Task<IActionResult> Createstaff(CreatestaffDTO createstaff)
+        [Authorize(Roles = "Admin", Policy = "Permission.Staffs.Create")]
+        public async Task<IActionResult> Createstaff(CreatestaffDTO createstaff, [FromQuery] int userId,
+            [FromServices] UserManager<ApplicationUser> userManager)
         {
             if(!ModelState.IsValid)
                 return BadRequest(ModelState);
 
-            var userId = int.Parse(User.FindFirst(ClaimTypes.NameIdentifier)?.Value);
+            var user = await userManager.FindByIdAsync(userId.ToString());
+            if (user == null || !await userManager.IsInRoleAsync(user, "Staff"))
+                return BadRequest("A Staff account is required");
+            if (await Genstaff.GetById(s => s.UserId == userId) != null)
+                return Conflict("Staff profile already exists");
             var deptid = await GenDept.GetById(d => d.DepartmentId == createstaff.DepartmentId);
             if (deptid == null) return NotFound("Department not found");
 
@@ -74,15 +80,27 @@ namespace Hospital.API.Controllers
         }
         [HttpPut]
         [Authorize(Roles = "Staff")]
-        public async Task<IActionResult> Updatestaff(CreatestaffDTO updatestaff)
+        public async Task<IActionResult> Updatestaff(UpdateStaffNameDTO updatestaff)
         {
             if(!ModelState.IsValid)
                 return BadRequest(ModelState);
 
-            var userId = int.Parse(User.FindFirst(ClaimTypes.NameIdentifier)?.Value);
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Unauthorized();
             var staff = await Genstaff.GetById(s => s.UserId == userId);
             if (staff == null) return NotFound("Staff not found");
 
+            staff.Name = updatestaff.Name.Trim();
+            Genstaff.Save();
+            return Ok(mapper.Map<AllstaffDTO>(staff));
+        }
+
+        [HttpPut("{id}")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Staffs.Edit")]
+        public async Task<IActionResult> UpdateEmployment(int id, CreatestaffDTO updatestaff)
+        {
+            var staff = await Genstaff.GetById(s => s.StaffId == id);
+            if (staff == null) return NotFound("Staff not found");
+            var userId = staff.UserId;
             var deptid = await GenDept.GetById(d => d.DepartmentId == updatestaff.DepartmentId);
             if (deptid == null) return NotFound("Department not found");
 
@@ -96,7 +114,7 @@ namespace Hospital.API.Controllers
             return Ok(res);
         }
         [HttpDelete("{id}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Staffs.Delete")]
         public async Task<IActionResult> Deletestaff(int id)
         {
             var staff = await Genstaff.GetById(s => s.StaffId == id);

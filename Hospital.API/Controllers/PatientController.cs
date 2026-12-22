@@ -69,6 +69,7 @@ namespace Hospital.API.Controllers
             var userid = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
             var patient = await GenPatint.GetById(p => p.UserId == userid);
 
+            if (patient == null) return NotFound("Patient not found");
             mapper.Map(createPatient, patient);
             patient.UserId = userid;
 

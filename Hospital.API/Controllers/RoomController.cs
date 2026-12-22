@@ -62,7 +62,7 @@ namespace Hospital.API.Controllers
         }
 
         [HttpPost]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Rooms.Create")]
         public async Task<IActionResult> Createroom(CreateRoomDTO createroom)
         {
             if (!ModelState.IsValid)
@@ -79,7 +79,7 @@ namespace Hospital.API.Controllers
             return Ok(res);
         }
         [HttpPut("{id}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Rooms.Edit")]
         public async Task<IActionResult> Updateroom(int id,CreateRoomDTO updateroom)
         {
             if (!ModelState.IsValid)
@@ -98,7 +98,7 @@ namespace Hospital.API.Controllers
             return Ok(res);
         }
         [HttpDelete("{id}")]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "Admin", Policy = "Permission.Rooms.Delete")]
         public async Task<IActionResult> Deleteroom(int id)
         {
             var room = await Genroom.GetById(s => s.RoomId == id);
