@@ -12,12 +12,13 @@ namespace Hospital.Core.IReposatory
         Task<List<T>> GetAll(params Expression<Func<T,object>>[] includes);
         Task<List<T>> GetAllwithsearch(Expression<Func<T, bool>>? filter = null, params Expression<Func<T, object>>[] includes);
         IQueryable<T> GetQueryable(params Expression<Func<T, object>>[] includes);
-        Task<T> GetById( Expression<Func<T,bool>> predicate,params Expression<Func<T, object>>[]includes);
+        Task<T?> GetById( Expression<Func<T,bool>> predicate,params Expression<Func<T, object>>[]includes);
         Task<List<T>> FindAll(Expression<Func<T, bool>> predicate, params Expression<Func<T, object>>[] includes);
-        Task<T> checkId(int id);
+        Task<T?> checkId(int id);
         Task Create(T item);
         void update(T item);
         void delete(T item);
         void Save();
+        Task<int> SaveAsync(CancellationToken cancellationToken = default);
     }
 }

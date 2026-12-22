@@ -9,6 +9,6 @@ namespace Hospital.Core.DTO.Department
     public class AllDepartmentDTO
     {
         public int DepartmentId { get; set; }
-        public string Name { get; set; }
+        public string Name { get; set; } = string.Empty;
     }
 }

@@ -11,9 +11,9 @@ namespace Hospital.Core.DTO.Doctor
     public class AllDoctorDTO
     {
         public int DoctorId { get; set; }
-        public string Name { get; set; }
-        public string Specialty { get; set; }
-        public string Gender { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public string Specialty { get; set; } = string.Empty;
+        public string Gender { get; set; } = string.Empty;
         public bool IsAvailable { get; set; }
         public int UserId { get; set; }
         public int DepartmentId { get; set; }

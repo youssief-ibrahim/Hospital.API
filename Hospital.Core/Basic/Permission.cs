@@ -21,16 +21,16 @@ namespace Hospital.Core.Basic
         };
         }
 
-        public static async Task<List<string>> GetAllPermissions(RoleManager<ApplicationRole> roleManager)
+        public static Task<List<string>> GetAllPermissions(RoleManager<ApplicationRole> roleManager)
         {
             var allPermissions = new List<string>();
-            var modules = Enum.GetValues(typeof(Moduls));
+            var modules = Enum.GetNames<Moduls>();
 
             foreach (var module in modules)
             {
-                allPermissions.AddRange(GetPermissionsList(module.ToString()));
+                allPermissions.AddRange(GetPermissionsList(module));
             }
-            return allPermissions;
+            return Task.FromResult(allPermissions);
         }
     }
 }

@@ -1,11 +1,11 @@
-﻿using System.Security.Claims;
+﻿using Hospital.API.Filtter;
+using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 using System.Threading.Tasks;
 using AutoMapper;
 using Hospital.Core.DTO.Inpatient_Admission;
-using Hospital.Core.DTO.Laboratory;
 using Hospital.Core.IReposatory;
 using Hospital.Core.Models;
-using Hospital.EF.Data;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -24,10 +24,9 @@ namespace Hospital.API.Controllers
         private readonly IGenericReposatory<Room> GenRoom;
         private readonly IGenericReposatory<Appointment> GenAppoint;
         private readonly IStringLocalizer<Inpatient_AdmissionController> localizer;
-        private readonly ApplicationDbContext contextl;
 
         private readonly IMapper mapper;
-        public Inpatient_AdmissionController(IGenericReposatory<Inpatient_Admission> GenInpatient, IGenericReposatory<Department> GenDep, IGenericReposatory<Patient> GenPatint, IGenericReposatory<Doctor> GenDoctor, IGenericReposatory<Room> GenRoom, IGenericReposatory<Appointment> GenAppoint, IMapper mapper, ApplicationDbContext contextl, IStringLocalizer<Inpatient_AdmissionController> localizer)
+        public Inpatient_AdmissionController(IGenericReposatory<Inpatient_Admission> GenInpatient, IGenericReposatory<Department> GenDep, IGenericReposatory<Patient> GenPatint, IGenericReposatory<Doctor> GenDoctor, IGenericReposatory<Room> GenRoom, IGenericReposatory<Appointment> GenAppoint, IMapper mapper, IStringLocalizer<Inpatient_AdmissionController> localizer)
         {
             this.GenInpatient = GenInpatient;
             this.GenDep = GenDep;
@@ -37,7 +36,6 @@ namespace Hospital.API.Controllers
             this.GenAppoint = GenAppoint;
             this.mapper = mapper;
             this.localizer = localizer;
-            this.contextl = contextl;
         }
         [HttpGet]
         [Authorize(Roles = "Admin", Policy = "Permission.InpatientAdmissions.View")]
@@ -60,7 +58,7 @@ namespace Hospital.API.Controllers
         [Authorize(Roles = "Doctor")]
         public async Task<IActionResult> GetAdmissionsForDoctor()
         {
-            var userid = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userid)) return Unauthorized();
             var doctor = await GenDoctor.GetById(d => d.UserId == userid);
             if (doctor == null) return NotFound("Doctor not found");
 
@@ -88,143 +86,94 @@ namespace Hospital.API.Controllers
             return Ok(data);
         }
 
-
         [HttpPost]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Doctor")]
         public async Task<IActionResult> CreateInPatientAdmission(CreateInpatient_AdmissionDTO createInpatient)
         {
-            if(!ModelState.IsValid)
-                return BadRequest(ModelState);
-
-            var userid = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
-            var doctor = await GenDoctor.GetById(d => d.UserId == userid);
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Unauthorized();
+            var doctor = await GenDoctor.GetById(d => d.UserId == userId);
             if (doctor == null) return NotFound("Doctor not found");
 
-            var appoiment = await GenAppoint.GetById(a => a.AppointmentId == createInpatient.AppointmentId);
-            if (appoiment == null) return NotFound("Appointment not found");
+            var appointment = await GenAppoint.checkId(createInpatient.AppointmentId);
+            if (appointment == null) return NotFound("Appointment not found");
+            if (appointment.DoctorId != doctor.DoctorId) return Forbid();
+            if (appointment.Status != "Pending") return Conflict("Only pending appointments can be admitted");
+            if (appointment.AppointmentDate > DateOnly.FromDateTime(DateTime.Now))
+                return BadRequest("Cannot admit a future appointment");
 
-            var exists = await GenInpatient.GetById(
-              i => i.AppointmentId == createInpatient.AppointmentId &&
-                i.DischargeDate == null
-             );
+            if (await GenInpatient.GetQueryable().AnyAsync(i => i.DischargeDate == null &&
+                (i.PatientId == appointment.PatientId || i.AppointmentId == appointment.AppointmentId)))
+                return Conflict("This patient or appointment already has an active admission");
 
-            if (exists != null)
-                return BadRequest("This appointment already has an active admission");
-            if (appoiment.Status != "Pending") return BadRequest("Only pending appointments can be admitted");
-            if (appoiment.DoctorId != doctor.DoctorId)
-                return StatusCode(StatusCodes.Status403Forbidden, "You are not assigned to this appointment");
-
-            var room = await GenRoom.GetById(r => r.RoomId == createInpatient.RoomId);
+            var room = await GenRoom.checkId(createInpatient.RoomId);
             if (room == null) return NotFound("Room not found");
-            if (!room.IsAvailable) return BadRequest("Room is not available");
-
-            var dept = await GenDep.GetById(d => d.DepartmentId == createInpatient.DepartmentId);
-            if (dept == null) return NotFound("Department not found");
+            if (await GenDep.checkId(createInpatient.DepartmentId) == null) return NotFound("Department not found");
+            if (room.DepartmentId != createInpatient.DepartmentId || doctor.DepartmentId != room.DepartmentId)
+                return BadRequest("The doctor and room must belong to the selected department");
+            if (!room.IsAvailable) return Conflict("Room is closed");
+            var occupied = await GenInpatient.GetQueryable().CountAsync(i =>
+                i.RoomId == room.RoomId && i.DischargeDate == null);
+            if (occupied >= room.Capacity) return Conflict("Room is full");
 
             var inpatient = mapper.Map<Inpatient_Admission>(createInpatient);
             inpatient.DoctorId = doctor.DoctorId;
-            inpatient.PatientId = appoiment.PatientId;
+            inpatient.PatientId = appointment.PatientId;
             inpatient.AdmissionDate = DateTime.Now;
             inpatient.DischargeDate = null;
-
-            using var transaction = await contextl.Database.BeginTransactionAsync();
-
+            appointment.Status = "Admitted";
             await GenInpatient.Create(inpatient);
-            GenInpatient.Save();
-
-            room.IsAvailable = false;
-            GenRoom.update(room);
-            GenRoom.Save();
-
-            appoiment.Status = "Admitted";
-            GenAppoint.update(appoiment);
-            GenAppoint.Save();
-
-            await transaction.CommitAsync();
-
-            var data = mapper.Map<AllInpatient_AdmissionDTO>(inpatient);
-            return Ok(data);
+            await GenInpatient.SaveAsync(HttpContext.RequestAborted);
+            return Ok(mapper.Map<AllInpatient_AdmissionDTO>(inpatient));
         }
+
         [HttpPut("discharged/{Inpatient_AdmissionId}")]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Doctor")]
-        public async Task<IActionResult> DischargeInPatientAdmission(int Inpatient_AdmissionId)
+        public Task<IActionResult> DischargeInPatientAdmission(int Inpatient_AdmissionId)
         {
-            if(!ModelState.IsValid)
-                return BadRequest(ModelState);
+            return CloseAdmission(Inpatient_AdmissionId, cancel: false);
+        }
 
-            var userid = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
-            var doctor = await GenDoctor.GetById(d => d.UserId == userid);
+        [HttpPut("cancel/{Inpatient_AdmissionId}")]
+        [ServiceFilter<BusinessTransactionFilter>]
+        [Authorize(Roles = "Doctor")]
+        public Task<IActionResult> CancelInPatientAdmission(int Inpatient_AdmissionId)
+        {
+            return CloseAdmission(Inpatient_AdmissionId, cancel: true);
+        }
+
+        private async Task<IActionResult> CloseAdmission(int id, bool cancel)
+        {
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Unauthorized();
+            var doctor = await GenDoctor.GetById(d => d.UserId == userId);
             if (doctor == null) return NotFound("Doctor not found");
-
-            var inpatient = await GenInpatient.GetById(i => i.Inpatient_AdmissionId == Inpatient_AdmissionId);
+            var inpatient = await GenInpatient.GetById(i => i.Inpatient_AdmissionId == id, i => i.Appointment);
             if (inpatient == null) return NotFound("Inpatient_Admission not found");
             if (inpatient.DoctorId != doctor.DoctorId) return Forbid();
-            if (inpatient.DischargeDate != null) return BadRequest("Patient already discharged");
+            if (inpatient.DischargeDate != null) return Conflict("Admission already closed");
 
-            var room = await GenRoom.GetById(r => r.RoomId == inpatient.RoomId);
-            if (room == null) return NotFound("Room not found");
+            var appointment = inpatient.Appointment;
+            if (appointment.Status != "Admitted" || appointment.PatientId != inpatient.PatientId ||
+                appointment.DoctorId != inpatient.DoctorId)
+                return Conflict("Appointment does not match this admission");
 
-            var appoiment = await GenAppoint.GetById(a => a.AppointmentId == inpatient.AppointmentId);
-            if (appoiment == null) return NotFound("Appointment not found");
-            inpatient.DischargeDate = DateTime.Now;
-
-            using var transaction = await contextl.Database.BeginTransactionAsync();
-
-            GenInpatient.update(inpatient);
-            GenInpatient.Save();
-
-            room.IsAvailable = true;
-            GenRoom.update(room);
-            GenRoom.Save();
-
-            appoiment.Status = "Completed";
-            GenAppoint.update(appoiment);
-            GenAppoint.Save();
-
-            await transaction.CommitAsync();
-
-            var data = mapper.Map<AllInpatient_AdmissionDTO>(inpatient);
-            return Ok(data);
-        }
-        [HttpPut("cancel/{Inpatient_AdmissionId}")]
-        [Authorize(Roles = "Doctor")]
-        public async Task<IActionResult> CancelInPatientAdmission(int Inpatient_AdmissionId)
-        {
-            var userid = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
-            var doctor = await GenDoctor.GetById(d => d.UserId == userid);
-            if (doctor == null) return NotFound("Doctor not found");
-
-            var inpatient = await GenInpatient.GetById(i => i.Inpatient_AdmissionId == Inpatient_AdmissionId);
-            if (inpatient == null) return NotFound("Inpatient_Admission not found");
-            if (inpatient.DischargeDate != null) return BadRequest("Cannot cancel a discharged admission");
-            if(inpatient.DoctorId != doctor.DoctorId)
-                return StatusCode(StatusCodes.Status403Forbidden, "You are not assigned to this admission");
-
-            var room = await GenRoom.GetById(r => r.RoomId == inpatient.RoomId);
-            if (room == null) return NotFound("Room not found");
-
-            var appoiment = await GenAppoint.GetById(a => a.AppointmentId == inpatient.AppointmentId);
-            if (appoiment == null) return NotFound("Appointment not found");
-
-            using var transaction = await contextl.Database.BeginTransactionAsync();
-
-            GenInpatient.delete(inpatient);
-            GenInpatient.Save();
-
-            room.IsAvailable = true;
-            GenRoom.update(room);
-            GenRoom.Save();
-
-            appoiment.Status = "Pending";
-            GenAppoint.update(appoiment);
-            GenAppoint.Save();
-
-            await transaction.CommitAsync();
-
-            //var data = mapper.Map<AllInpatient_AdmissionDTO>(inpatient);
-            //return Ok(data);
-
-            return Ok("Inpatient admission cancelled successfully");
+            if (cancel)
+            {
+                // Retain the existing cancellation contract until a separate status is available.
+                GenInpatient.delete(inpatient);
+                appointment.Status = "Pending";
+            }
+            else
+            {
+                var now = DateTime.Now;
+                if (now < inpatient.AdmissionDate) return Conflict("Discharge cannot precede admission");
+                inpatient.DischargeDate = now;
+                appointment.Status = "Completed";
+            }
+            await GenInpatient.SaveAsync(HttpContext.RequestAborted);
+            if (cancel) return Ok("Inpatient admission cancelled successfully");
+            return Ok(mapper.Map<AllInpatient_AdmissionDTO>(inpatient));
         }
     }
 }

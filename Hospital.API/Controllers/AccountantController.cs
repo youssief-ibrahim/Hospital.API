@@ -1,4 +1,6 @@
-﻿using System.Security.Claims;
+﻿using Hospital.API.Filtter;
+using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 using AutoMapper;
 using Hospital.Core.DTO.Accountant;
 using Hospital.Core.DTO.Staff;
@@ -45,44 +47,57 @@ namespace Hospital.API.Controllers
             var data = mapper.Map<AllAccountantDTO>(res);
             return Ok(data);
         }
+        [HttpGet("Me")]
+        [Authorize(Roles = "Accountant")]
+        public async Task<IActionResult> GetMyProfile()
+        {
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Unauthorized();
+            var profile = await GensAccountant.GetById(p => p.UserId == userId);
+            if (profile == null) return NotFound("Accountant not found");
+            return Ok(mapper.Map<AllAccountantDTO>(profile));
+        }
+
         [HttpPost]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Accountant")]
         public async Task<IActionResult> CreateAccountant(CreateAccountantDTO createAccountant)
         {
             if(!ModelState.IsValid)
                 return BadRequest(ModelState);
-            var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Unauthorized();
 
+            if (await GensAccountant.GetQueryable().AnyAsync(p => p.UserId == userId))
+                return Conflict("Accountant profile already exists");
             var accountant = mapper.Map<Accountant>(createAccountant);
             accountant.UserId = userId;
 
             await GensAccountant.Create(accountant);
-            GensAccountant.Save();
+            await GensAccountant.SaveAsync(HttpContext.RequestAborted);
 
             var res = mapper.Map<AllAccountantDTO>(accountant);
             return Ok(res);
         }
 
         [HttpPut]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Accountant")]
         public async Task<IActionResult> CUpdateAccountant(CreateAccountantDTO updateAccountant)
         {
             if (!ModelState.IsValid)
                 return BadRequest(ModelState);
-            var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Unauthorized();
 
             var accountant = await GensAccountant.GetById(p => p.UserId == userId);
             if (accountant == null) return NotFound("Accountant not found");
             mapper.Map(updateAccountant, accountant);
 
-            accountant.UserId = userId;
-            GensAccountant.update(accountant);
-            GensAccountant.Save();
+            await GensAccountant.SaveAsync(HttpContext.RequestAborted);
 
             var res = mapper.Map<AllAccountantDTO>(accountant);
             return Ok(res);
         }
         [HttpDelete("{id}")]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Admin", Policy = "Permission.Accountant.Delete")]
         public async Task<IActionResult> DeleteAccountant(int id)
         {
@@ -93,7 +108,7 @@ namespace Hospital.API.Controllers
                 return Conflict("Accountant has associated bills");
 
             GensAccountant.delete(accountant);
-            GensAccountant.Save();
+            await GensAccountant.SaveAsync(HttpContext.RequestAborted);
             return Ok("Accountant deleted successfully");
         }
     }

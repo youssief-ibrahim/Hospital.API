@@ -88,6 +88,7 @@ namespace Hospital.API
             builder.Services.AddScoped(typeof(IGenericReposatory<>), typeof(GenericReposatory<>));
 
             builder.Services.AddScoped<ResponseHandler>();
+            builder.Services.AddScoped<BusinessTransactionFilter>();
 
             builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermetionPolicyProvider>();
 

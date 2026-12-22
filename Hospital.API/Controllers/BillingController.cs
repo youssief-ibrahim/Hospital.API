@@ -1,4 +1,6 @@
-﻿using System.Security.Claims;
+﻿using Hospital.API.Filtter;
+using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 using AutoMapper;
 using Hospital.Core.DTO.Accountant;
 using Hospital.Core.DTO.Billing;
@@ -64,58 +66,71 @@ namespace Hospital.API.Controllers
             return Ok(data);
         }
         
+        private static bool ValidAmount(decimal amount)
+        {
+            return amount > 0 && amount <= 9999999999999999.99m && decimal.Round(amount, 2) == amount;
+        }
+
         [HttpPost]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Accountant")]
         public async Task<IActionResult> CreateBilling(CreateBillingDTO createBilling)
         {
             if(!ModelState.IsValid)
                 return BadRequest(ModelState);
 
-            var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Unauthorized();
             var accountant = await GensAccountant.GetById(a => a.UserId == userId);
             if (accountant == null) return NotFound("Accountant not found");
 
+            if (!ValidAmount(createBilling.Amount))
+                return BadRequest("Amount must be positive and fit decimal(18,2)");
             var patient = await GensPatient.GetById(p => p.PatientId == createBilling.PatientId);
             if (patient == null) return NotFound("Patient not found");
 
             var billing = mapper.Map<Billing>(createBilling);
             billing.AccountantId = accountant.AccountantId;
+            if (billing.BillingDate == default) billing.BillingDate = DateTime.Now;
 
             await GensBilling.Create(billing);
-            GensBilling.Save();
+            await GensBilling.SaveAsync(HttpContext.RequestAborted);
 
             var res = mapper.Map<AllBillingDTO>(billing);
             return Ok(res);
         }
         [HttpPut("{id}")]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Accountant")]
         public async Task<IActionResult> UpdateBilling(int id, CreateBillingDTO updateBilling)
         {
             if(!ModelState.IsValid)
                 return BadRequest(ModelState);
 
-            var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Unauthorized();
             var accountant = await GensAccountant.GetById(a => a.UserId == userId);
             if (accountant == null) return NotFound("Accountant not found");
 
             var billing = await GensBilling.GetById(b => b.BillingId == id && b.AccountantId == accountant.AccountantId);
             if (billing == null) return NotFound("Billing not found");
 
-            if (await GensPatient.GetById(p => p.PatientId == updateBilling.PatientId) == null)
-                return NotFound("Patient not found");
-            mapper.Map(updateBilling, billing);
+            if (billing.PatientId != updateBilling.PatientId)
+                return Conflict("Cannot transfer a bill to a different patient");
+            if (!ValidAmount(updateBilling.Amount))
+                return BadRequest("Amount must be positive and fit decimal(18,2)");
 
-            GensBilling.update(billing);
-            GensBilling.Save();
+            billing.Amount = updateBilling.Amount;
+            if (updateBilling.BillingDate != default) billing.BillingDate = updateBilling.BillingDate;
+            await GensBilling.SaveAsync(HttpContext.RequestAborted);
 
             var res = mapper.Map<AllBillingDTO>(billing);
             return Ok(res);
         }
         [HttpDelete("{id}")]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Accountant")]
         public async Task<IActionResult> DeleteBilling(int id)
         {
-            var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Unauthorized();
             if (userId == 0) return Unauthorized();
 
             var accountant = await GensAccountant.GetById(a => a.UserId == userId);
@@ -125,7 +140,7 @@ namespace Hospital.API.Controllers
             if (billing == null) return NotFound("Billing not found");
 
             GensBilling.delete(billing);
-            GensBilling.Save();
+            await GensBilling.SaveAsync(HttpContext.RequestAborted);
             return Ok("Billing deleted successfully");
         }
     }

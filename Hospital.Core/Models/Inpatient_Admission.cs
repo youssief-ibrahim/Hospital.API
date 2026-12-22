@@ -18,23 +18,23 @@ namespace Hospital.Core.Models
 
         public int PatientId { get; set; }
         [ForeignKey("PatientId")]
-        public Patient Patient { get; set; }
+        public Patient Patient { get; set; } = null!;
 
         public int DepartmentId { get; set; }
         [ForeignKey("DepartmentId")]
-        public Department Department { get; set; }
+        public Department Department { get; set; } = null!;
 
         public int RoomId { get; set; }
         [ForeignKey("RoomId")]
-        public Room Room { get; set; }
+        public Room Room { get; set; } = null!;
 
         public int DoctorId { get; set; }
         [ForeignKey("DoctorId")]
-        public Doctor Doctor { get; set; }
+        public Doctor Doctor { get; set; } = null!;
 
         public int AppointmentId { get; set; }
         [ForeignKey("AppointmentId")]
-        public Appointment Appointment { get; set; }
+        public Appointment Appointment { get; set; } = null!;
 
     }
 }

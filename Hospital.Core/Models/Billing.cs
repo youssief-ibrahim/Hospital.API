@@ -17,11 +17,11 @@ namespace Hospital.Core.Models
         // Navigation property
         public int PatientId { get; set; }
         [ForeignKey("PatientId")]
-        public Patient Patient { get; set; }
+        public Patient Patient { get; set; } = null!;
 
         public int AccountantId { get; set; }
         [ForeignKey("AccountantId")]
-        public Accountant Accountant { get; set; }
+        public Accountant Accountant { get; set; } = null!;
 
     }
 }

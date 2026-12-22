@@ -88,7 +88,7 @@ namespace Hospital.EF.Localization
                 if (reader.TokenType == JsonToken.PropertyName && reader.Value?.ToString() == propertyName)
                 {
                     reader.Read();
-                    return seryalizer.Deserialize<string>(reader);
+                    return seryalizer.Deserialize<string>(reader) ?? string.Empty;
                 }
             }
             return string.Empty;

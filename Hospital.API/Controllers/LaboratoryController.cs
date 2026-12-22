@@ -49,7 +49,7 @@ namespace Hospital.API.Controllers
         [Authorize(Roles = "Doctor")]
         public async Task<IActionResult> GetByDoctor()
         {
-            var userid = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userid)) return Unauthorized();
             var doctor = await GenDoctor.GetById(d => d.UserId == userid);
             if (doctor == null) return NotFound("Doctor not found");
 
@@ -64,7 +64,7 @@ namespace Hospital.API.Controllers
             if(!ModelState.IsValid)
                 return BadRequest(ModelState);
 
-            var userid = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userid)) return Unauthorized();
           if(userid == 0) return BadRequest("Invalid User");
 
           var doctor = await GenDoctor.GetById(d => d.UserId == userid);
@@ -90,7 +90,7 @@ namespace Hospital.API.Controllers
             if(!ModelState.IsValid)
                 return BadRequest(ModelState);
 
-            var userid = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userid)) return Unauthorized();
             var doctor = await GenDoctor.GetById(d => d.UserId == userid);
             if (doctor == null) return NotFound("Doctor not found");
 
@@ -112,7 +112,7 @@ namespace Hospital.API.Controllers
         [Authorize(Roles = "Doctor")]
         public async Task<IActionResult> UpdateLaporatory(int LaboratoryId)
         {
-            var userid = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userid)) return Unauthorized();
             var doctor = await GenDoctor.GetById(d => d.UserId == userid);
             if (doctor == null) return NotFound("Doctor not found");
 

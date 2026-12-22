@@ -12,8 +12,8 @@ namespace Hospital.Core.DTO.Staff
     public class AllstaffDTO
     {
         public int StaffId { get; set; }
-        public string Name { get; set; }
-        public string Position { get; set; } // Nurse, Technician, Administrative Staff
+        public string Name { get; set; } = string.Empty;
+        public string Position { get; set; } = string.Empty; // Nurse, Technician, Administrative Staff
         public DateOnly HireDate { get; set; }= DateOnly.FromDateTime(DateTime.Now);
 
         public int Salary { get; set; }

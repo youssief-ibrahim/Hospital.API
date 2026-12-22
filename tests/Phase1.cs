@@ -12,7 +12,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Api = Hospital.API.Program;
 
-await using var connection = new SqliteConnection("Data Source=:memory:");
+// One in-memory database, separate connections for competing HTTP requests.
+await using var connection = new SqliteConnection($"Data Source={Guid.NewGuid():N};Mode=Memory;Cache=Shared;Pooling=False");
 await connection.OpenAsync();
 var builder = WebApplication.CreateBuilder();
 builder.Logging.ClearProviders();
@@ -31,9 +32,10 @@ builder.Services.RemoveAll<ApplicationDbContext>();
 builder.Services.RemoveAll<DbContextOptions<ApplicationDbContext>>();
 // SQLite cannot generate the integer part of the owned composite key like SQL Server.
 int nextToken = 0;
+int simulateConflict = 0;
 builder.Services.AddScoped(_ =>
 {
-    var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(connection).Options;
+    var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(connection.ConnectionString).Options;
     var database = new ApplicationDbContext(options);
     database.SavingChanges += (_, _) =>
     {
@@ -42,6 +44,11 @@ builder.Services.AddScoped(_ =>
             entry.Property<int>("Id").CurrentValue = Interlocked.Increment(ref nextToken);
             entry.Property<int>("Id").IsTemporary = false;
         }
+    };
+    database.SavedChanges += (_, _) =>
+    {
+        if (Interlocked.Exchange(ref simulateConflict, 0) == 1)
+            throw new DbUpdateConcurrencyException("Test conflict after SQL writes, before transaction commit");
     };
     return database;
 });
@@ -134,9 +141,11 @@ var appt = await Send("POST", "Appointment", 200, new { doctorId = doctor.Doctor
 Check(appt.GetProperty("status").GetString() == "Pending", "server controls status");
 Check((await Send("GET", "Appointment/PatientId", 200, jwt: patient)).GetArrayLength() == 1, "own appointment");
 var appointmentId = appt.GetProperty("appointmentId").GetInt32();
-var admission = await Send("POST", "Inpatient_Admission", 200, new { appointmentId, departmentId = dept.DepartmentId, roomId = room.RoomId }, await Login("clinician"));
+var clinicianJwt = await Login("clinician");
+var admission = await Send("POST", "Inpatient_Admission", 200, new { appointmentId, departmentId = dept.DepartmentId, roomId = room.RoomId }, clinicianJwt);
 var admissionId = admission.GetProperty("inpatient_AdmissionId").GetInt32();
-await Send("PUT", "Inpatient_Admission/discharged/" + admissionId, 403, jwt: await Login("second"));
+var otherDoctor = await Login("second");
+await Send("PUT", "Inpatient_Admission/discharged/" + admissionId, 403, jwt: otherDoctor);
 await Send("DELETE", "Appointment/" + appointmentId, 409, jwt: patient);
 await Send("GET", "Inpatient_Admission/PatientAdmissions/" + id, 200, jwt: patient);
 var manager = await Login("manager");
@@ -161,6 +170,25 @@ await Send("PUT", path, 404, bill, stranger);
 await Send("DELETE", path, 404, jwt: stranger);
 Check((await Send("PUT", path, 200, bill, creator)).GetProperty("accountantId").GetInt32() == owner.AccountantId, "bill owner preserved");
 await Send("GET", "Billing/patient/" + id, 200, jwt: patient);
+if (args.Contains("--phase2"))
+{
+    await Account("patient2", "Patient");
+    await Account("patient3", "Patient");
+    var patient2 = await Login("patient2");
+    var patient3 = await Login("patient3");
+    var before = count;
+    // Compare SQL Server metadata to the existing snapshot without opening a connection.
+    var sqlOptions = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlServer().Options;
+    await using (var model = new ApplicationDbContext(sqlOptions))
+        Check(!model.Database.HasPendingModelChanges(), "SQL Server model matches snapshot");
+    Interlocked.Exchange(ref simulateConflict, 1);
+    await Send("PUT", $"Inpatient_Admission/discharged/{admissionId}", 409, jwt: clinicianJwt);
+    Check(await db.Inpatient_Admissions.AsNoTracking().AnyAsync(i => i.Inpatient_AdmissionId == admissionId &&
+        i.DischargeDate == null && i.Appointment.Status == "Admitted"), "discharge and appointment rolled back together");
+    await Phase2.Run(db, client, Send, Check, manager, employee, creator, clinicianJwt, otherDoctor,
+        patient, patient2, patient3, id, appointmentId, admissionId, doctor, room);
+    Console.WriteLine($"PASS: {count - before} Phase 2 checks");
+}
 await Send("PUT", "Account/ChangeEmail?newemail=pending@example.org", 200, jwt: patient);
 Check(await db.Users.AsNoTracking().AnyAsync(u => u.Id == registered.Id && u.Email == email), "email remains unchanged");
 await Send("POST", "Account/ForgotPassword?Email=" + email, 200);

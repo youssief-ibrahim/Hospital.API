@@ -10,7 +10,7 @@ namespace Hospital.Core.DTO.Laboratory
     public class AllLaboratoryDTO
     {
         public int LaboratoryId { get; set; }
-        public string TestName { get; set; }
+        public string TestName { get; set; } = string.Empty;
         public DateTime TestDate { get; set; } = DateTime.Now;
         public decimal Cost { get; set; }
         public int PatientId { get; set; }

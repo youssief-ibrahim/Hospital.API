@@ -9,7 +9,7 @@ namespace Hospital.Core.Models
     public class Department
     {
         public int DepartmentId { get; set; }
-        public string Name { get; set; }
+        public string Name { get; set; } = string.Empty;
 
         // navigation propirty
         public ICollection<Doctor> Doctors { get; set; }= new List<Doctor>();

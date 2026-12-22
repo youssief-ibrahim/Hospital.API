@@ -1,4 +1,5 @@
-﻿using System;
+﻿using System.ComponentModel.DataAnnotations;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -8,7 +9,8 @@ namespace Hospital.Core.DTO.Authorize
 {
     public class UserRoleClamsUpdate
     {
-        public List<Rolepropertie> Roleproperties { get; set; }
+        [Required]
+        public List<Rolepropertie>? Roleproperties { get; set; }
 
     }
 }

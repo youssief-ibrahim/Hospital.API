@@ -1,10 +1,10 @@
-﻿using System.Security.Claims;
+﻿using Hospital.API.Filtter;
+using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 using AutoMapper;
 using Hospital.Core.DTO.Appointment;
-using Hospital.Core.DTO.Staff;
 using Hospital.Core.IReposatory;
 using Hospital.Core.Models;
-using Hospital.EF.Data;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -50,102 +50,113 @@ namespace Hospital.API.Controllers
         [Authorize(Roles = "Patient")]
         public async Task<IActionResult> getpatintid()
         {
-            var userid= int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userid)) return Unauthorized();
             var patient = await GenPatint.GetById(p => p.UserId == userid);
             if(patient == null) return NotFound("Patient not found");
 
             var res = await GenAppoint.FindAll(s => s.PatientId == patient.PatientId);
-            if (res == null) return NotFound("Patient not found with this id");
 
             var data = mapper.Map<List<AllAppointmentDTO>>(res);
             return Ok(data);
         }
         [HttpPost]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Patient")]
-        public async Task<IActionResult> CreateAppointment(CreateAppointmentDTO createAppointment)
+        public Task<IActionResult> CreateAppointment(CreateAppointmentDTO createAppointment)
         {
-            if(!ModelState.IsValid)
-                return BadRequest(ModelState);
-
-            var userid = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
-            var patient = await GenPatint.GetById(p => p.UserId == userid);
-            if (patient == null) return NotFound("Patient not found");
-
-            var doctor = await GenDoctor.checkId(createAppointment.DoctorId);
-            if (doctor == null) return NotFound("Doctor not found");
-
-            if(doctor.IsAvailable == false) return BadRequest("Doctor is not available");
-            var appointment = mapper.Map<Appointment>(createAppointment);
-            appointment.PatientId = patient.PatientId;
-            appointment.Status = "Pending";
-            if(appointment.AppointmentDate < DateOnly.FromDateTime(DateTime.Now))
-            {
-                return BadRequest("Appointment date cannot be in the past");
-            }
-
-            await GenAppoint.Create(appointment);
-            GenAppoint.Save();
-
-            var res = mapper.Map<AllAppointmentDTO>(appointment);
-            return Ok(res);
+            return SaveAppointment(null, createAppointment);
         }
+
         [HttpPut("{appointmentId}")]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Patient")]
-        public async Task<IActionResult> UpdateAppointment(int appointmentId, CreateAppointmentDTO updateAppointment)
+        public Task<IActionResult> UpdateAppointment(int appointmentId, CreateAppointmentDTO updateAppointment)
         {
-            if(!ModelState.IsValid)
-                return BadRequest(ModelState);
+            return SaveAppointment(appointmentId, updateAppointment);
+        }
 
-            var userid = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
-            var patient = await GenPatint.GetById(p => p.UserId == userid);
+        private async Task<IActionResult> SaveAppointment(int? appointmentId, CreateAppointmentDTO request)
+        {
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Unauthorized();
+            var patient = await GenPatint.GetById(p => p.UserId == userId);
             if (patient == null) return NotFound("Patient not found");
 
-            var doctor = await GenDoctor.checkId(updateAppointment.DoctorId);
-            if (doctor == null) return NotFound("Doctor not found");
-            if (doctor.IsAvailable == false) return BadRequest("Doctor is not available");
-
-            var appointment = await GenAppoint.GetById(
-             a => a.AppointmentId == appointmentId &&
-            a.PatientId == patient.PatientId
-             );
-            if (appointment == null) return NotFound("Appointment not found");
-            if (appointment.Status != "Pending")
-                return Conflict("Only pending appointments can be changed");
-            mapper.Map(updateAppointment, appointment);
-            appointment.PatientId = patient.PatientId;
-            appointment.Status = "Pending";
-            if (appointment.AppointmentDate < DateOnly.FromDateTime(DateTime.Now))
+            Appointment appointment;
+            if (appointmentId.HasValue)
             {
-                return BadRequest("Appointment date cannot be in the past");
+                var existing = await GenAppoint.GetById(a =>
+                    a.AppointmentId == appointmentId.Value && a.PatientId == patient.PatientId);
+                if (existing == null) return NotFound("Appointment not found");
+                if (!await CanChange(existing)) return Conflict("Only pending appointments can be changed");
+                appointment = existing;
+            }
+            else
+            {
+                appointment = new Appointment { PatientId = patient.PatientId };
             }
 
-            GenAppoint.update(appointment);
-            GenAppoint.Save();
+            if (request.AppointmentDate < DateOnly.FromDateTime(DateTime.Now))
+                return BadRequest("Appointment date cannot be in the past");
+            var doctor = await GenDoctor.checkId(request.DoctorId);
+            if (doctor == null) return NotFound("Doctor not found");
+            if (!doctor.IsAvailable) return BadRequest("Doctor is not available");
 
-            var res = mapper.Map<AllAppointmentDTO>(appointment);
-            return Ok(res);
+            var duplicate = await GenAppoint.GetQueryable().AnyAsync(a =>
+                a.AppointmentId != appointment.AppointmentId && a.PatientId == patient.PatientId &&
+                a.DoctorId == request.DoctorId && a.AppointmentDate == request.AppointmentDate &&
+                (a.Status == "Pending" || a.Status == "Admitted"));
+            if (duplicate) return Conflict("An active appointment already exists for this patient, doctor and day");
+
+            mapper.Map(request, appointment);
+            if (!appointmentId.HasValue) await GenAppoint.Create(appointment);
+            await GenAppoint.SaveAsync(HttpContext.RequestAborted);
+            return Ok(mapper.Map<AllAppointmentDTO>(appointment));
         }
-        [HttpDelete("{appointmentId}")]
-        [Authorize(Roles = "Patient")]
-        public async Task<IActionResult> DeleteAppointment( int appointmentId)
+
+        private async Task<bool> CanChange(Appointment appointment)
         {
-            var userid = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
+            return appointment.Status == "Pending" && !await GenAppoint.GetQueryable().AnyAsync(a =>
+                a.AppointmentId == appointment.AppointmentId &&
+                a.Inpatient_Admissions!.Any(i => i.DischargeDate == null));
+        }
+
+        [HttpPatch("{appointmentId}/Complete")]
+        [ServiceFilter<BusinessTransactionFilter>]
+        [Authorize(Roles = "Doctor")]
+        public async Task<IActionResult> CompleteAppointment(int appointmentId)
+        {
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Unauthorized();
+            var appointment = await GenAppoint.GetById(a =>
+                a.AppointmentId == appointmentId && a.Doctor.UserId == userId);
+            if (appointment == null) return NotFound("Appointment not found");
+            if (!await CanChange(appointment)) return Conflict("Only pending appointments can be completed");
+            if (appointment.AppointmentDate > DateOnly.FromDateTime(DateTime.Now))
+                return BadRequest("Cannot complete a future appointment");
+
+            appointment.Status = "Completed";
+            await GenAppoint.SaveAsync(HttpContext.RequestAborted);
+            return Ok(mapper.Map<AllAppointmentDTO>(appointment));
+        }
+
+        [HttpDelete("{appointmentId}")]
+        [ServiceFilter<BusinessTransactionFilter>]
+        [Authorize(Roles = "Patient")]
+        public async Task<IActionResult> DeleteAppointment(int appointmentId)
+        {
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userid)) return Unauthorized();
             var patient = await GenPatint.GetById(p => p.UserId == userid);
             if (patient == null) return NotFound("Patient not found");
 
-            var appointment = await GenAppoint.GetById(
-             a => a.AppointmentId == appointmentId &&
-            a.PatientId == patient.PatientId
-             );
+            var appointment = await GenAppoint.GetById(a =>
+                a.AppointmentId == appointmentId && a.PatientId == patient.PatientId);
             if (appointment == null) return NotFound("Appointment not found");
-            if (appointment.Status != "Pending")
+            if (!await CanChange(appointment))
                 return Conflict("Only pending appointments can be changed");
 
             GenAppoint.delete(appointment);
-            GenAppoint.Save();
+            await GenAppoint.SaveAsync(HttpContext.RequestAborted);
 
-           var res = mapper.Map<AllAppointmentDTO>(appointment);
-            return Ok(res);
+            return Ok(mapper.Map<AllAppointmentDTO>(appointment));
         }
     }
 }

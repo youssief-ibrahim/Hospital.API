@@ -1,4 +1,5 @@
-﻿using System;
+﻿using System.ComponentModel.DataAnnotations;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -9,8 +10,10 @@ namespace Hospital.Core.DTO.Accountant
 {
     public class CreateAccountantDTO
     {
-        public string Name { get; set; }
-        public string Gender { get; set; }
+        [Required]
+        public string Name { get; set; } = string.Empty;
+        [Required]
+        public string Gender { get; set; } = string.Empty;
         [JsonIgnore]
         public int UserId { get; set; }
     }

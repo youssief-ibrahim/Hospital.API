@@ -1,4 +1,6 @@
-﻿using System.Security.Claims;
+﻿using Hospital.API.Filtter;
+using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 using AutoMapper;
 using Hospital.Core.DTO.Staff;
 using Hospital.Core.IReposatory;
@@ -53,7 +55,18 @@ namespace Hospital.API.Controllers
             var data = mapper.Map<List<AllstaffDTO>>(res);
             return Ok(data);
         }
+        [HttpGet("Me")]
+        [Authorize(Roles = "Staff")]
+        public async Task<IActionResult> GetMyProfile()
+        {
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Unauthorized();
+            var profile = await Genstaff.GetById(p => p.UserId == userId);
+            if (profile == null) return NotFound("Staff not found");
+            return Ok(mapper.Map<AllstaffDTO>(profile));
+        }
+
         [HttpPost]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Admin", Policy = "Permission.Staffs.Create")]
         public async Task<IActionResult> Createstaff(CreatestaffDTO createstaff, [FromQuery] int userId,
             [FromServices] UserManager<ApplicationUser> userManager)
@@ -61,6 +74,7 @@ namespace Hospital.API.Controllers
             if(!ModelState.IsValid)
                 return BadRequest(ModelState);
 
+            if (createstaff.Salary < 0) return BadRequest("Salary cannot be negative");
             var user = await userManager.FindByIdAsync(userId.ToString());
             if (user == null || !await userManager.IsInRoleAsync(user, "Staff"))
                 return BadRequest("A Staff account is required");
@@ -73,12 +87,13 @@ namespace Hospital.API.Controllers
             staff.UserId = userId;
 
             await Genstaff.Create(staff);
-            Genstaff.Save();
+            await Genstaff.SaveAsync(HttpContext.RequestAborted);
 
             var res = mapper.Map<AllstaffDTO>(staff);
             return Ok(res);
         }
         [HttpPut]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Staff")]
         public async Task<IActionResult> Updatestaff(UpdateStaffNameDTO updatestaff)
         {
@@ -90,30 +105,29 @@ namespace Hospital.API.Controllers
             if (staff == null) return NotFound("Staff not found");
 
             staff.Name = updatestaff.Name.Trim();
-            Genstaff.Save();
+            await Genstaff.SaveAsync(HttpContext.RequestAborted);
             return Ok(mapper.Map<AllstaffDTO>(staff));
         }
 
         [HttpPut("{id}")]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Admin", Policy = "Permission.Staffs.Edit")]
         public async Task<IActionResult> UpdateEmployment(int id, CreatestaffDTO updatestaff)
         {
             var staff = await Genstaff.GetById(s => s.StaffId == id);
             if (staff == null) return NotFound("Staff not found");
-            var userId = staff.UserId;
+            if (updatestaff.Salary < 0) return BadRequest("Salary cannot be negative");
             var deptid = await GenDept.GetById(d => d.DepartmentId == updatestaff.DepartmentId);
             if (deptid == null) return NotFound("Department not found");
 
             mapper.Map(updatestaff, staff);
-            staff.UserId = userId;
-
-            Genstaff.update(staff);
-            Genstaff.Save();
+            await Genstaff.SaveAsync(HttpContext.RequestAborted);
 
             var res = mapper.Map<AllstaffDTO>(staff);
             return Ok(res);
         }
         [HttpDelete("{id}")]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Admin", Policy = "Permission.Staffs.Delete")]
         public async Task<IActionResult> Deletestaff(int id)
         {
@@ -121,7 +135,7 @@ namespace Hospital.API.Controllers
             if (staff == null) return NotFound("Staff not found");
 
             Genstaff.delete(staff);
-            Genstaff.Save();
+            await Genstaff.SaveAsync(HttpContext.RequestAborted);
             return Ok("Staff deleted successfully");
         }
     }

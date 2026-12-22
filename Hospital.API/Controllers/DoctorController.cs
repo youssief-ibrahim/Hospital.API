@@ -1,4 +1,6 @@
-﻿using System.Security.Claims;
+﻿using Hospital.API.Filtter;
+using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 using AutoMapper;
 using Hospital.Core.DTO.Department;
 using Hospital.Core.DTO.Doctor;
@@ -51,59 +53,78 @@ namespace Hospital.API.Controllers
             var data = mapper.Map<AllDoctorDTO>(res);
             return Ok(data);
         }
+        [HttpGet("Me")]
+        [Authorize(Roles = "Doctor")]
+        public async Task<IActionResult> GetMyProfile()
+        {
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Unauthorized();
+            var profile = await GenDoctor.GetById(p => p.UserId == userId);
+            if (profile == null) return NotFound("Doctor not found");
+            return Ok(mapper.Map<AllDoctorDTO>(profile));
+        }
+
         [HttpPost]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Doctor")]
         public async Task<IActionResult> Createdoctor(CreateDoctorDTO createDoctor)
         {
             if(!ModelState.IsValid)
                 return BadRequest(ModelState);
 
-            var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Unauthorized();
             var deptid = await GenDept.GetById(d => d.DepartmentId == createDoctor.DepartmentId);
             if (deptid == null) return NotFound("Department not found");
 
+            if (await GenDoctor.GetQueryable().AnyAsync(p => p.UserId == userId))
+                return Conflict("Doctor profile already exists");
             var doctor = mapper.Map<Doctor>(createDoctor);
             doctor.UserId = userId;
 
             await GenDoctor.Create(doctor);
-            GenDoctor.Save();
+            await GenDoctor.SaveAsync(HttpContext.RequestAborted);
 
             var res = mapper.Map<AllDoctorDTO>(doctor);
             return Ok(res);
         }
         [HttpPut]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Doctor")]
         public async Task<IActionResult> UpdateDoctor(CreateDoctorDTO createDoctor)
         {
             if (!ModelState.IsValid)
                 return BadRequest(ModelState);
 
-            var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Unauthorized();
             var doctor = await GenDoctor.GetById(p => p.UserId == userId);
             if (doctor == null) return NotFound("Doctor not found");
 
             var deptid = await GenDept.GetById(d => d.DepartmentId == createDoctor.DepartmentId);
             if (deptid == null) return NotFound("Department not found");
 
+            if (doctor.DepartmentId != createDoctor.DepartmentId &&
+                await GenDoctor.GetQueryable().AnyAsync(d => d.UserId == userId &&
+                    d.Inpatient_Admissions.Any(i => i.DischargeDate == null)))
+                return Conflict("Cannot change department during active admissions");
             mapper.Map(createDoctor, doctor);
-            doctor.UserId = userId;
-
-            GenDoctor.update(doctor);
-            GenDoctor.Save();
+            await GenDoctor.SaveAsync(HttpContext.RequestAborted);
 
             var res = mapper.Map<AllDoctorDTO>(doctor);
             return Ok(res);
         }
         [HttpDelete]
+        [ServiceFilter<BusinessTransactionFilter>]
         [Authorize(Roles = "Doctor")]
         public async Task<IActionResult> DeleteDoctor()
         {
-            var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier));
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Unauthorized();
             var doctor = await GenDoctor.GetById(p => p.UserId == userId);
             if (doctor == null) return NotFound("Doctor not found");
 
+            if (await GenDoctor.GetQueryable().AnyAsync(p => p.UserId == userId &&
+                (p.Appointments.Any() || p.Laboratories.Any() || p.Inpatient_Admissions.Any())))
+                return Conflict("Doctor has linked records");
             GenDoctor.delete(doctor);
-            GenDoctor.Save();
+            await GenDoctor.SaveAsync(HttpContext.RequestAborted);
 
             return Ok("Doctor deleted successfully");
         }

@@ -22,11 +22,8 @@ namespace Hospital.EF.Reposatory
         public IQueryable<T> GetQueryable(params Expression<Func<T, object>>[] includes)
         {
             IQueryable<T> query = context.Set<T>();
-            if (query != null)
-            {
-                foreach (var item in includes)
-                    query = query.Include(item);
-            }
+            foreach (var item in includes)
+                query = query.Include(item);
             return query;
 
         }
@@ -39,18 +36,19 @@ namespace Hospital.EF.Reposatory
 
         public async Task<List<T>> GetAllwithsearch(Expression<Func<T, bool>>? filter = null, params Expression<Func<T, object>>[] includes)
         {
-            var query = GetQueryable(includes).Where(filter);
+            var query = GetQueryable(includes);
+            if (filter != null) query = query.Where(filter);
             var res = await query.ToListAsync();
             return res;
         }
 
-        public async Task<T> GetById(Expression<Func<T, bool>> predicate, params Expression<Func<T, object>>[] includes)
+        public async Task<T?> GetById(Expression<Func<T, bool>> predicate, params Expression<Func<T, object>>[] includes)
         {
             var query = GetQueryable(includes);
             var res = await query.FirstOrDefaultAsync(predicate);
             return res;
         }
-        public async Task<T> checkId(int id)
+        public async Task<T?> checkId(int id)
         {
             var res = await context.Set<T>().FindAsync(id);
             return res;
@@ -73,6 +71,11 @@ namespace Hospital.EF.Reposatory
         public void delete(T item)
         {
             context.Set<T>().Remove(item);
+        }
+
+        public Task<int> SaveAsync(CancellationToken cancellationToken = default)
+        {
+            return context.SaveChangesAsync(cancellationToken);
         }
 
         public void Save()

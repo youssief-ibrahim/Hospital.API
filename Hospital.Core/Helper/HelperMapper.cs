@@ -26,7 +26,8 @@ namespace Hospital.Core.Helper
         {
             // Patient
             CreateMap<Patient,CreatePatientDTO>()
-            .ForMember(dest => dest.UserId, opt => opt.MapFrom(src => src.UserId)).ReverseMap();
+            .ReverseMap()
+                .ForMember(dest => dest.UserId, opt => opt.Ignore());
             CreateMap<Patient, AllPatientDTO>().ReverseMap();
 
             //Department
@@ -35,19 +36,23 @@ namespace Hospital.Core.Helper
 
             // Doctor
             CreateMap<Doctor, CreateDoctorDTO>()
-            .ForMember(dest => dest.UserId, opt => opt.MapFrom(src => src.UserId)).ReverseMap();
+            .ReverseMap()
+                .ForMember(dest => dest.UserId, opt => opt.Ignore());
             CreateMap<Doctor, AllDoctorDTO>().ReverseMap();
             CreateMap<Doctor, DoctorDepartmentDTO>()
             .ForMember(dest => dest.DepartmentName, opt => opt.MapFrom(src => src.Department.Name)).ReverseMap();
 
             // staff
             CreateMap<Staff, CreatestaffDTO>()
-            .ForMember(dest => dest.UserId, opt => opt.MapFrom(src => src.UserId)).ReverseMap();
+            .ReverseMap()
+                .ForMember(dest => dest.UserId, opt => opt.Ignore());
             CreateMap<Staff, AllstaffDTO>().ReverseMap();
 
             // Room
             CreateMap<Room, CreateRoomDTO>().ReverseMap();
-            CreateMap<Room, AllRoomDTO>().ReverseMap();
+            CreateMap<Room, AllRoomDTO>()
+                .ForMember(d => d.OccupiedBeds, opt => opt.MapFrom(r =>
+                    r.Inpatient_Admissions.Count(i => i.DischargeDate == null))).ReverseMap();
 
             // Appointment
             CreateMap<Appointment, CreateAppointmentDTO>().ReverseMap()
@@ -62,15 +67,18 @@ namespace Hospital.Core.Helper
 
             // Inpatient Admission
             CreateMap<Inpatient_Admission, CreateInpatient_AdmissionDTO>()
-            .ForMember(dest => dest.PatientId, opt => opt.MapFrom(src => src.PatientId))
-            .ForMember(dest => dest.DoctorId, opt => opt.MapFrom(src => src.DoctorId))
-            .ReverseMap();
+            .ReverseMap()
+                .ForMember(dest => dest.DoctorId, opt => opt.Ignore())
+                .ForMember(dest => dest.PatientId, opt => opt.Ignore())
+                .ForMember(dest => dest.AdmissionDate, opt => opt.Ignore())
+                .ForMember(dest => dest.DischargeDate, opt => opt.Ignore());
 
             CreateMap<Inpatient_Admission, AllInpatient_AdmissionDTO>().ReverseMap();
 
             // Accountant
             CreateMap<Accountant, CreateAccountantDTO>()
-            .ForMember(dest => dest.UserId, opt => opt.MapFrom(src => src.UserId)).ReverseMap();
+            .ReverseMap()
+                .ForMember(dest => dest.UserId, opt => opt.Ignore());
             CreateMap<Accountant, AllAccountantDTO>().ReverseMap();
 
             // Billing

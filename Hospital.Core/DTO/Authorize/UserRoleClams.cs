@@ -9,7 +9,7 @@ namespace Hospital.Core.DTO.Authorize
     public class UserRoleClams
     {
         public int UserId { get; set; }
-        public string UserName { get; set; }
-        public List<Rolepropertie> Roleproperties { get; set; }
+        public string UserName { get; set; } = string.Empty;
+        public List<Rolepropertie> Roleproperties { get; set; } = new();
     }
 }

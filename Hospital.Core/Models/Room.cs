@@ -21,7 +21,7 @@ namespace Hospital.Core.Models
         // navigation propirty
         public int DepartmentId { get; set; }
         [ForeignKey("DepartmentId")]
-        public Department Department { get; set; }
+        public Department Department { get; set; } = null!;
         public ICollection<Inpatient_Admission> Inpatient_Admissions { get; set; } = new List<Inpatient_Admission>();
     }
 }

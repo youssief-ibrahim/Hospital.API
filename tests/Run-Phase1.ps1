@@ -1,3 +1,4 @@
+param([switch]$IncludePhase2)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $work = Join-Path $root 'Hospital.API/obj/Phase1Checks'
@@ -14,6 +15,7 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
   <ItemGroup>
     <ProjectReference Include="../../Hospital.API.csproj" />
     <Compile Include="../../../tests/Phase1.cs" />
+    <Compile Include="../../../tests/Phase2.cs" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.11" />
   </ItemGroup>
 </Project>
@@ -24,7 +26,8 @@ try {
     if ($LASTEXITCODE) { throw 'Restore the SQLite test dependency and build the solution first.' }
     dotnet build Checks.csproj --no-restore -m:1 -p:UseSharedCompilation=false -clp:ErrorsOnly
     if ($LASTEXITCODE) { throw 'Test build failed' }
-    dotnet bin/Debug/net8.0/Checks.dll
+    if ($IncludePhase2) { dotnet bin/Debug/net8.0/Checks.dll --phase2 }
+    else { dotnet bin/Debug/net8.0/Checks.dll }
     if ($LASTEXITCODE) { throw 'Phase 1 tests failed' }
 } finally {
     Pop-Location

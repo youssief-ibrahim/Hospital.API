@@ -10,17 +10,17 @@ namespace Hospital.Core.Models
     public class Patient
     {
         public int PatientId { get; set; }
-        public string Name { get; set; }
-        public string Phone { get; set; }
-        public string Address { get; set; }
-        public string Gender { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public string Phone { get; set; } = string.Empty;
+        public string Address { get; set; } = string.Empty;
+        public string Gender { get; set; } = string.Empty;
         public int Age { get; set; }
 
 
         // navigation propirty
         public int UserId { get; set; }
         [ForeignKey("UserId")]
-        public ApplicationUser User { get; set; }
+        public ApplicationUser User { get; set; } = null!;
         public ICollection<Appointment> Appointments { get; set; } = new List<Appointment>();
         public ICollection<Billing> Billings { get; set; } = new List<Billing>();
         public ICollection<Laboratory> Laboratories { get; set; } = new List<Laboratory>();

@@ -10,8 +10,10 @@ namespace Hospital.Core.DTO.Staff
 {
     public class CreatestaffDTO
     {
-        public string Name { get; set; }
-        public string Position { get; set; } // Nurse, Technician, Administrative Staff
+        [Required]
+        public string Name { get; set; } = string.Empty;
+        [Required]
+        public string Position { get; set; } = string.Empty; // Nurse, Technician, Administrative Staff
         public DateOnly HireDate { get; set; }= DateOnly.FromDateTime(DateTime.Now);
 
         public int Salary { get; set; }

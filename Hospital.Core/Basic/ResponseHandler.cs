@@ -14,7 +14,7 @@ namespace Hospital.Core.Basic
         {
             this.localizer = localizer;
         }
-        public Response<T> Deleted<T>(T eentity, object Meeta = null)
+        public Response<T> Deleted<T>(T eentity, object? Meeta = null)
         {
             return new Response<T>()
             {
@@ -25,7 +25,7 @@ namespace Hospital.Core.Basic
                 Meta = Meeta
             };
         }
-        public Response<T> Success<T>(T entity, object Meta = null)
+        public Response<T> Success<T>(T entity, object? Meta = null)
         {
             return new Response<T>()
             {
@@ -46,7 +46,7 @@ namespace Hospital.Core.Basic
                 Message = localizer["unAuthorized"]
             };
         }
-        public Response<T> BadRequestt<T>(string Message = null)
+        public Response<T> BadRequestt<T>(string? Message = null)
         {
             return new Response<T>()
             {
@@ -56,7 +56,7 @@ namespace Hospital.Core.Basic
             };
         }
 
-        public Response<T> NotFound<T>(string message = null)
+        public Response<T> NotFound<T>(string? message = null)
         {
             return new Response<T>()
             {
@@ -66,7 +66,7 @@ namespace Hospital.Core.Basic
             };
         }
 
-        public Response<T> Created<T>(T entity, object Meta = null)
+        public Response<T> Created<T>(T entity, object? Meta = null)
         {
             return new Response<T>()
             {
@@ -77,7 +77,7 @@ namespace Hospital.Core.Basic
                 Meta = Meta
             };
         }
-        public Response<T> Updated<T>(T entityy, object Metaa = null)
+        public Response<T> Updated<T>(T entityy, object? Metaa = null)
         {
             return new Response<T>()
             {

@@ -15,6 +15,9 @@ namespace Hospital.Core.DTO.Room
         [Range(1, 10, ErrorMessage = "Out of Range max Capacity is 10")]
         public int Capacity { get; set; }
         public bool IsAvailable { get; set; }
+        public int OccupiedBeds { get; set; }
+        public int AvailableBeds => Math.Max(0, Capacity - OccupiedBeds);
+        public bool CanAdmit => IsAvailable && AvailableBeds > 0;
         public int DepartmentId { get; set; }
     }
 }
